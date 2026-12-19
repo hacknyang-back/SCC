@@ -73,7 +73,10 @@ public sealed class UndoHistory
 public sealed class Scene
 {
     public string Id { get; init; } = Guid.NewGuid().ToString("N")[..12];
-    public required BitmapSource Image { get; init; }
+    /// <summary>원본 픽셀 보관소. 같은 화면을 찍은 장면끼리 공유할 수 있다.</summary>
+    public SceneImage Pixels { get; init; } = null!;
+    /// <summary>원본 비트맵. 내려놓은 장면이면 이때 되살린다.</summary>
+    public BitmapSource Image { get => Pixels.Get(); init => Pixels = new SceneImage(value); }
     public ulong ImageHash { get; init; }
     public DateTime CapturedAt { get; init; } = DateTime.Now;
     public string Source { get; init; } = "monitor";
@@ -99,10 +102,12 @@ public sealed class Scene
     /// <summary>세션 프로젝트에 기록된 폴더(없으면 null).</summary>
     public string? ProjectFolder { get; set; }
     public bool Dirty { get; set; }
+    /// <summary>자동 저장한 파일(다시 떠날 때 같은 파일을 갱신한다).</summary>
+    public string? AutoSavedPath { get; set; }
 
-    public int PixelWidth => Image.PixelWidth;
-    public int PixelHeight => Image.PixelHeight;
-    public long EstimatedBytes => (long)Image.PixelWidth * Image.PixelHeight * 4;
+    public int PixelWidth => Pixels.Width;
+    public int PixelHeight => Pixels.Height;
+    public long EstimatedBytes => Pixels.Bytes;
     public bool HasAnnotations => State.Objects.Count > 0 || State.Crop != null;
 
     public int NewId()

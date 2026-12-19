@@ -17,7 +17,7 @@ using Microsoft.Win32;
 namespace HackNyang.SCC.Live;
 
 public enum LiveMode { Draw, Interact }
-public enum LiveTool { Pen, FadePen, Highlighter, Arrow, Laser }
+public enum LiveTool { Pen, FadePen, Highlighter, Arrow, Eraser, Laser }
 
 /// <summary>
 /// 실시간 판서. 실제 화면이 계속 바뀌는 동안 투명 창 위에 그린다.
@@ -54,6 +54,7 @@ public sealed class LiveOverlay
     public void Start()
     {
         var b = _monitor.Bounds;
+        // 모니터와 크기가 똑같으면 Windows 가 전체 화면 앱으로 보고 작업 표시줄을 숨긴다. 맨 아래 1px 을 비워 강의 중에도 작업 표시줄을 남긴다.
         _canvas = new LiveCanvas(S);
         _surface = new Window
         {
@@ -66,16 +67,28 @@ public sealed class LiveOverlay
         {
             var h = new WindowInteropHelper(_surface).Handle;
             NativeMethods.AddExStyle(h, NativeMethods.WS_EX_TOOLWINDOW);
-            NativeMethods.SetWindowPos(h, NativeMethods.HWND_TOPMOST, b.X, b.Y, b.Width, b.Height, NativeMethods.SWP_SHOWWINDOW);
+            NativeMethods.SetWindowPos(h, NativeMethods.HWND_TOPMOST, b.X, b.Y, b.Width, b.Height - 1, NativeMethods.SWP_SHOWWINDOW);
         };
         _surface.Loaded += (_, _) => { _dpi = VisualTreeHelper.GetDpi(_surface).DpiScaleX; ApplyMode(); };
         _surface.DpiChanged += (_, _) =>
         {
             var h = new WindowInteropHelper(_surface).Handle;
-            NativeMethods.SetWindowPos(h, NativeMethods.HWND_TOPMOST, b.X, b.Y, b.Width, b.Height, NativeMethods.SWP_NOACTIVATE);
+            NativeMethods.SetWindowPos(h, NativeMethods.HWND_TOPMOST, b.X, b.Y, b.Width, b.Height - 1, NativeMethods.SWP_NOACTIVATE);
             _dpi = VisualTreeHelper.GetDpi(_surface).DpiScaleX;
         };
-        _surface.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Stop(); };
+        _surface.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) Stop();
+            else if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control) _canvas?.Undo();
+            else if (e.Key is Key.OemOpenBrackets or Key.OemCloseBrackets && _tool == LiveTool.Eraser) ResizeEraser(e.Key == Key.OemCloseBrackets ? 1 : -1);
+            else return;
+            e.Handled = true;
+        };
+        _surface.PreviewMouseWheel += (_, e) =>
+        {
+            if (_tool != LiveTool.Eraser || Keyboard.Modifiers != ModifierKeys.Shift) return;
+            ResizeEraser(Math.Sign(e.Delta)); e.Handled = true;
+        };
         _canvas.MouseDown += OnDown;
         _canvas.MouseMove += OnMove;
         _canvas.MouseUp += OnUp;
@@ -97,6 +110,7 @@ public sealed class LiveOverlay
         _stopped = true;
         SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         _timer?.Stop(); _timer = null;
+        if (_eraserResized) _host.Store.Save();
         try { _bar?.Close(); } catch { }
         try { _surface?.Close(); } catch { }
         _bar = null; _surface = null;
@@ -113,7 +127,7 @@ public sealed class LiveOverlay
         bool passThrough = _mode == LiveMode.Interact || _tool == LiveTool.Laser;
         NativeMethods.SetClickThrough(h, passThrough);
         _canvas.CatchInput = !passThrough;
-        _canvas.Cursor = passThrough ? null : (_tool == LiveTool.Arrow ? Cursors.Cross : Cursors.Pen);
+        _canvas.Cursor = passThrough ? null : ToolCursor();
         _canvas.ShowLaser = _tool == LiveTool.Laser && _mode == LiveMode.Draw;
         foreach (var (k, b) in _buttons)
         {
@@ -131,6 +145,25 @@ public sealed class LiveOverlay
             _surface.Activate();
         }
         UpdateTimer();
+    }
+
+    private Cursor ToolCursor() => _tool switch
+    {
+        LiveTool.Arrow => Overlay.ToolCursors.Cross("arrow", ColorUtil.ToColor(S.Arrow.Color), _dpi),
+        LiveTool.Eraser => Overlay.ToolCursors.Eraser(S.Eraser.SizeDip, _dpi),
+        LiveTool.Highlighter => Overlay.ToolCursors.Brush("highlighter", WithAlpha(ColorUtil.ToColor(S.Highlighter.Color)), S.Highlighter.WidthDip, _dpi),
+        _ => Overlay.ToolCursors.Brush(_tool == LiveTool.FadePen ? "fade" : "pen", ColorUtil.ToColor(S.Pen.Color), S.Pen.WidthDip, _dpi),
+    };
+
+    private static Color WithAlpha(Color c) => Color.FromArgb(0x90, c.R, c.G, c.B);
+
+    private bool _eraserResized;
+
+    private void ResizeEraser(int dir)
+    {
+        S.Eraser.SizeDip = Math.Clamp(S.Eraser.SizeDip + dir * 4, EraserSettings.Min, EraserSettings.Max);
+        _eraserResized = true;
+        if (_canvas != null) _canvas.Cursor = ToolCursor();
     }
 
     private void SetTool(LiveTool t) { _tool = t; _mode = LiveMode.Draw; ApplyMode(); }
@@ -188,6 +221,7 @@ public sealed class LiveOverlay
     // ───────────── 그리기 ─────────────
 
     private Annot? _current;
+    private Pt? _erasing;
 
     private void OnDown(object sender, MouseButtonEventArgs e)
     {
@@ -195,6 +229,14 @@ public sealed class LiveOverlay
         if (e.ChangedButton == MouseButton.Right) { _mode = LiveMode.Interact; ApplyMode(); return; }
         if (e.ChangedButton != MouseButton.Left) return;
         var p = Pt.From(e.GetPosition(_canvas));
+        if (_tool == LiveTool.Eraser)
+        {
+            _erasing = p;
+            _canvas.CaptureMouse();
+            _canvas.Snapshot();
+            _canvas.Erase(p, S.Eraser.SizeDip / 2);
+            return;
+        }
         _current = _tool switch
         {
             LiveTool.Arrow => new ArrowAnnot { P1 = p, P2 = p, Color = S.Arrow.Color, Width = S.Arrow.WidthDip, Head = S.Arrow.HeadDip, Outline = S.Arrow.Outline, OutlineColor = S.Outline.Color, OutlineWidth = S.Outline.WidthDip },
@@ -208,7 +250,15 @@ public sealed class LiveOverlay
 
     private void OnMove(object sender, MouseEventArgs e)
     {
-        if (_current == null || _canvas == null) return;
+        if (_canvas == null) return;
+        if (_erasing is { } from)
+        {
+            var to = Pt.From(e.GetPosition(_canvas));
+            foreach (var step in Annotation.Eraser.Path(from, to, S.Eraser.SizeDip / 2)) _canvas.Erase(step, S.Eraser.SizeDip / 2);
+            _erasing = to;
+            return;
+        }
+        if (_current == null) return;
         var p = Pt.From(e.GetPosition(_canvas));
         if (_current is StrokeAnnot s) { if ((p - s.Points[^1]).Length > 0.6) s.Points.Add(p); }
         else if (_current is LineAnnot l) l.P2 = p;
@@ -217,6 +267,7 @@ public sealed class LiveOverlay
 
     private void OnUp(object sender, MouseButtonEventArgs e)
     {
+        if (_canvas != null && _erasing != null) { _erasing = null; _canvas.ReleaseMouseCapture(); _canvas.DropEmptySnapshot(); return; }
         if (_current == null || _canvas == null) return;
         _canvas.ReleaseMouseCapture();
         var a = _current; _current = null; _canvas.Preview = null;
@@ -254,10 +305,12 @@ public sealed class LiveOverlay
         row.Children.Add(T(LiveTool.FadePen, "fade", $"사라지는 선 ({S.Live.FadeSeconds:0.#}초)", () => SetTool(LiveTool.FadePen)));
         row.Children.Add(T(LiveTool.Highlighter, "highlighter", "형광펜", () => SetTool(LiveTool.Highlighter)));
         row.Children.Add(T(LiveTool.Arrow, "arrow", "화살표", () => SetTool(LiveTool.Arrow)));
+        row.Children.Add(T(LiveTool.Eraser, "eraser", "지우개 · 원에 닿은 판서를 지움 ([ ] 키나 Shift+휠로 크기 조절)", () => SetTool(LiveTool.Eraser)));
         row.Children.Add(T(LiveTool.Laser, "laser", "레이저 포인터 — 클릭은 원래 앱으로 전달", () => SetTool(LiveTool.Laser)));
         row.Children.Add(new Border { Width = 1, Height = 22, Margin = new Thickness(5, 0, 5, 0), Background = (Brush)Application.Current.FindResource("Tb.Divider") });
         row.Children.Add(T(LiveMode.Interact, "mouse", "조작 모드 — 클릭·스크롤을 원래 앱으로 (우클릭으로도 전환)", () => { _mode = LiveMode.Interact; ApplyMode(); }));
         row.Children.Add(T("click", "click", "클릭 강조", () => { _clickHighlight = !_clickHighlight; S.Live.ClickHighlight = _clickHighlight; _host.Store.Save(); ApplyMode(); }));
+        row.Children.Add(A("undo", "실행 취소 (Ctrl+Z)", () => _canvas?.Undo()));
         row.Children.Add(A("clear", "판서 모두 지우기", () => { _canvas?.ClearAll(); UpdateTimer(); }));
         row.Children.Add(A("close", "실시간 판서 끝내기 (Esc)", Stop));
 
@@ -294,6 +347,7 @@ internal sealed class LiveCanvas : FrameworkElement
 {
     private readonly AppSettings _s;
     private readonly List<(Annot A, DateTime? FadeStart, double FadeSec)> _items = new();
+    private readonly List<List<(Annot A, DateTime? FadeStart, double FadeSec)>> _undo = new();
     private readonly List<(Point P, DateTime T)> _ripples = new();
     private readonly List<(Point P, DateTime T)> _trail = new();
     private Point? _laser;
@@ -306,14 +360,43 @@ internal sealed class LiveCanvas : FrameworkElement
 
     public bool HasAnimations => _ripples.Count > 0 || _items.Any(i => i.FadeStart != null) || _trail.Count > 0;
 
+    /// <summary>실행 취소용 사본. 사라지는 선은 되돌릴 대상이 아니다.</summary>
+    public void Snapshot()
+    {
+        _undo.Add(_items.Where(i => i.FadeStart == null).ToList());
+        if (_undo.Count > 60) _undo.RemoveAt(0);
+    }
+
+    /// <summary>아무것도 지우지 않은 지우개 동작은 실행 취소에 남기지 않는다.</summary>
+    public void DropEmptySnapshot()
+    {
+        if (_undo.Count > 0 && _undo[^1].Count == _items.Count(i => i.FadeStart == null)) _undo.RemoveAt(_undo.Count - 1);
+    }
+
+    public void Undo()
+    {
+        if (_undo.Count == 0) return;
+        var prev = _undo[^1];
+        _undo.RemoveAt(_undo.Count - 1);
+        _items.RemoveAll(i => i.FadeStart == null);
+        _items.InsertRange(0, prev);
+        InvalidateVisual();
+    }
+
+    public void Erase(Pt p, double radius)
+    {
+        if (_items.RemoveAll(i => ShapeRecognizer.Hit(i.A, p, radius)) > 0) InvalidateVisual();
+    }
+
     public void Add(Annot a, double fade)
     {
+        if (fade <= 0) Snapshot();
         _items.Add((a, fade > 0 ? DateTime.Now : null, fade));
         InvalidateVisual();
         if (fade > 0) FadesChanged?.Invoke();
     }
 
-    public void ClearAll() { _items.Clear(); _ripples.Clear(); _trail.Clear(); InvalidateVisual(); }
+    public void ClearAll() { if (_items.Any(i => i.FadeStart == null)) Snapshot(); _items.Clear(); _ripples.Clear(); _trail.Clear(); InvalidateVisual(); }
 
     public void AddRipple(Point p) { _ripples.Add((p, DateTime.Now)); InvalidateVisual(); }
 

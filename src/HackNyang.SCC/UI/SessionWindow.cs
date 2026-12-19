@@ -178,13 +178,17 @@ public sealed class SessionWindow : Window
         if (select != null) _scenes.SelectedItem = _scenes.Items.Cast<ListBoxItem>().FirstOrDefault(x => x.Tag == select);
     }
 
-    private static BitmapSource Thumbnail(Scene s, int width)
+    private static BitmapSource? Thumbnail(Scene s, int width)
+    {
+        try { return MakeThumbnail(s, width); }
+        catch (Exception ex) { Log.Error("장면 미리보기 실패", ex); return null; } // 원본 파일이 없는 장면 하나 때문에 목록이 멈추지 않게
+    }
+
+    private static BitmapSource MakeThumbnail(Scene s, int width)
     {
         var flat = Renderer.Flatten(s.Image, s.State);
         double scale = width / (double)flat.PixelWidth;
-        var t = new TransformedBitmap(flat, new ScaleTransform(scale, scale));
-        t.Freeze();
-        return t;
+        return PixelTools.Copy(new TransformedBitmap(flat, new ScaleTransform(scale, scale))); // 작은 사본만 남긴다.
     }
 
     private Scene? Selected => (_scenes.SelectedItem as ListBoxItem)?.Tag as Scene;
@@ -193,8 +197,11 @@ public sealed class SessionWindow : Window
     {
         var s = Selected;
         if (s == null) return;
+        BitmapSource flat;
+        try { flat = Renderer.Flatten(s.Image, s.State); }
+        catch (Exception err) { _detail.Content = Empty("장면 원본을 열지 못했습니다", err.Message); return; }
         var sp = new StackPanel();
-        var img = new Image { Source = Renderer.Flatten(s.Image, s.State), Stretch = Stretch.Uniform, MaxHeight = 380 };
+        var img = new Image { Source = flat, Stretch = Stretch.Uniform, MaxHeight = 380 };
         RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
         var frame = new Border { CornerRadius = new CornerRadius(12), ClipToBounds = true, Child = img, Margin = new Thickness(0, 0, 0, 12) };
         frame.SetResourceReference(Border.BackgroundProperty, "Scc.Canvas");

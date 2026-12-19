@@ -42,7 +42,6 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     private SessionWindow? _sessionWindow;
     private Window? _menuHost;
     private bool _busy;
-    private readonly Dictionary<Scene, string> _autoSaved = new();
     private readonly Dictionary<string, string> _hotkeyErrors = new();
 
     public AppController(Application app) { _app = app; }
@@ -56,7 +55,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         ApplyRecallLimits();
         Store.Changed += _ => { ApplyRecallLimits(); };
 
-        _tray = new TrayIcon(Icons.MascotBitmap(32), $"{AppInfo.ProductName} {AppInfo.Version}");
+        _tray = new TrayIcon($"{AppInfo.ProductName} {AppInfo.Version}");
         _tray.LeftClick += () => Dispatch(Freeze);
         _tray.RightClick += () => Dispatch(ShowTrayMenu);
 
@@ -74,6 +73,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
         if (!Settings.General.FirstRunDone) Dispatch(ShowWelcome);
         Log.Info($"시작 {AppInfo.Version}");
+        CompactMemory();
     }
 
     private void ApplyRecallLimits()
@@ -183,6 +183,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     }
 
     /// <summary>마우스가 있는 모니터를 한 번 캡처해 같은 자리에 정지 화면과 빨간펜을 띄운다.</summary>
+    public void FinishFreeze() => _freeze?.Finish();
     public void Freeze() => StartCapture(FreezeMode.Annotate, "monitor");
     public void Region() => StartCapture(FreezeMode.Region, "monitor");
     public void WindowCapture() => StartCapture(FreezeMode.Window, "monitor");
@@ -191,6 +192,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     private async void StartCapture(FreezeMode mode, string source, int delayMs = 0)
     {
         if (!CanStartCapture()) return;
+        long perfStart = Stopwatch.GetTimestamp();
         _busy = true;
         try
         {
@@ -214,7 +216,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
                 return;
             }
             var scene = Recall.CreateScene(cap);
-            OpenFreeze(scene, monitor, mode, returnTo, windows);
+            OpenFreeze(scene, monitor, mode, returnTo, windows, perfStart);
         }
         finally { _busy = false; }
     }
@@ -228,11 +230,12 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         if (_tray != null) yield return _tray.Handle;
     }
 
-    private void OpenFreeze(Scene scene, MonitorInfo monitor, FreezeMode mode, IntPtr returnTo, List<WindowEnumerator.WindowItem>? windows = null)
+    private void OpenFreeze(Scene scene, MonitorInfo monitor, FreezeMode mode, IntPtr returnTo, List<WindowEnumerator.WindowItem>? windows = null, long perfStart = 0)
     {
         var w = new FreezeWindow(this, monitor, scene, mode, returnTo, windows);
         _freeze = w;
         w.Finished += f => { if (_freeze == f) _freeze = null; CompactMemory(); };
+        if (perfStart != 0) w.ContentRendered += (_, _) => Log.Info($"정지 화면 표시 {Stopwatch.GetElapsedTime(perfStart).TotalMilliseconds:0}ms");
         w.Show();
     }
 
@@ -246,6 +249,8 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
             _tray?.Balloon("최근 장면이 없습니다", "판서한 장면이나 보관한 장면이 여기에 남습니다.");
             return;
         }
+        try { _ = last.Image; }
+        catch (Exception ex) { _tray?.Balloon("장면을 열지 못했습니다", ex.Message, warning: true); return; }
         OpenFreeze(last, Monitors.AtCursor(), FreezeMode.Annotate, NativeMethods.GetForegroundWindow());
     }
 
@@ -256,10 +261,35 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         _app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => OpenFreeze(scene, monitor, FreezeMode.Annotate, returnTo)));
     }
 
-    private static void CompactMemory()
+    private DispatcherTimer? _compactTimer;
+
+    /// <summary>
+    /// 판서를 끝내고 잠시 쉬면 장면 원본을 압축하고 쓰지 않는 메모리를 돌려준다.
+    /// 바로 다시 호출하면 미뤄서 연속 캡처를 느리게 하지 않는다.
+    /// </summary>
+    private void CompactMemory()
     {
-        // 큰 비트맵을 놓은 뒤 유휴 메모리를 돌려준다.
-        GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+        if (_compactTimer == null)
+        {
+            _compactTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(1200) };
+            _compactTimer.Tick += (_, _) =>
+            {
+                if (_busy || _freeze != null || _live != null) return; // 쓰는 중이면 다음 차례에
+                _compactTimer.Stop();
+                var scenes = Recall.Scenes.Concat(Session?.Scenes ?? Enumerable.Empty<Scene>()).Select(s => s.Pixels).Where(p => !p.IsSettled).Distinct().ToList();
+                PixelTools.RunInBackground(() =>
+                {
+                    foreach (var p in scenes) p.Settle();
+                    // 네이티브 비트맵은 종료자가 놓아주므로 두 번 걷는다.
+                    GC.Collect(2, GCCollectionMode.Aggressive, true, true);
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect(2, GCCollectionMode.Aggressive, true, true);
+                    NativeMethods.TrimWorkingSet();
+                });
+            };
+        }
+        _compactTimer.Stop();
+        _compactTimer.Start();
     }
 
     // ───────────────────────── IAppHost ─────────────────────────
@@ -286,11 +316,13 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
             try
             {
                 var bmp = Renderer.Flatten(scene.Image, scene.State);
-                if (_autoSaved.TryGetValue(scene, out var path) && File.Exists(path)) SceneSerializer.SavePng(bmp, path);
-                else if (SaveImage(bmp, false, out _) is { } p) _autoSaved[scene] = p;
+                if (scene.AutoSavedPath is { } path && File.Exists(path)) SceneSerializer.SavePng(bmp, path);
+                else if (SaveImage(bmp, false, out _) is { } p) scene.AutoSavedPath = p;
             }
             catch (Exception ex) { Log.Error("자동 저장 실패", ex); }
         }
+        // 판서 화면을 켠 채 장면을 오갈 때도 떠난 장면은 압축해 둔다.
+        if (!scene.Pixels.IsSettled && (Recall.Contains(scene) || Session?.Contains(scene) == true)) PixelTools.RunInBackground(scene.Pixels.Settle);
     }
 
     public bool CopyImage(BitmapSource bmp, out string? error)
@@ -356,12 +388,17 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         }
         else _settingsWindow.ShowPage(page);
         _settingsWindow.Activate();
+        NativeMethods.ForceForeground(new WindowInteropHelper(_settingsWindow).Handle); // 명령줄로 불러도 앞에 뜨게
     }
 
     public void OpenCompare(Scene left, Scene right, MonitorInfo monitor, IntPtr returnTo)
     {
-        var w = new CompareWindow(this, left, right, monitor, returnTo);
-        w.Show();
+        try { new CompareWindow(this, left, right, monitor, returnTo).Show(); }
+        catch (Exception ex)
+        {
+            Log.Error("비교 창을 열지 못함", ex);
+            _tray?.Balloon("비교 화면을 열지 못했습니다", ex.Message, warning: true);
+        }
     }
 
     // ───────────────────────── 실시간 판서 ─────────────────────────
@@ -415,6 +452,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
             _sessionWindow.Show();
         }
         _sessionWindow.Activate();
+        NativeMethods.ForceForeground(new WindowInteropHelper(_sessionWindow).Handle);
     }
 
     // ───────────────────────── 첫 실행 ─────────────────────────

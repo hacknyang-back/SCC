@@ -1,8 +1,8 @@
 <Project>
   <!-- 빌드 식별자: 앱 정보, 트레이, EXE 제품 버전, ZIP 이름, CHANGELOG.md 에 같은 값을 쓴다. -->
   <PropertyGroup>
-    <SccVersion>0.1.0-preview.001</SccVersion>
-    <SccFileVersion>0.1.0.1</SccFileVersion>
+    <SccVersion>0.1.0-preview.002</SccVersion>
+    <SccFileVersion>0.1.0.2</SccFileVersion>
     <!-- NuGet 은 선행 0 이 있는 프리릴리스(.001)를 거부하므로 Version 은 숫자만, 빌드 식별자는 InformationalVersion 에 둔다. -->
     <Version>0.1.0</Version>
     <InformationalVersion>$(SccVersion)</InformationalVersion>

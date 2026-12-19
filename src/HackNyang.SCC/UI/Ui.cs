@@ -142,7 +142,7 @@ public static class Ui
         return sp;
     }
 
-    public static Image Mascot(double size) => new() { Source = Icons.Mascot(), Width = size, Height = size };
+    public static Image Mascot(double size) => new() { Source = SnapArt.Image(size * 1.5), Width = size, Height = size };
 }
 
 /// <summary>테마에 맞춘 간단한 확인 창.</summary>

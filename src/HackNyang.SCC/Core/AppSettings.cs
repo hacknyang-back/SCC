@@ -20,6 +20,7 @@ public sealed class AppSettings
     public ToolbarSettings Toolbar { get; set; } = new();
     public PenSettings Pen { get; set; } = new();
     public HighlighterSettings Highlighter { get; set; } = new();
+    public EraserSettings Eraser { get; set; } = new();
     public ShapeSettings Shape { get; set; } = new();
     public ArrowSettings Arrow { get; set; } = new();
     public NumberSettings Number { get; set; } = new();
@@ -39,7 +40,7 @@ public sealed class AppSettings
     {
         var d = new AppSettings();
         Appearance ??= d.Appearance; General ??= d.General; Toolbar ??= d.Toolbar; Pen ??= d.Pen;
-        Highlighter ??= d.Highlighter; Shape ??= d.Shape; Arrow ??= d.Arrow; Number ??= d.Number;
+        Highlighter ??= d.Highlighter; Shape ??= d.Shape; Eraser ??= d.Eraser; Arrow ??= d.Arrow; Number ??= d.Number;
         Text ??= d.Text; Outline ??= d.Outline; Mask ??= d.Mask; Focus ??= d.Focus; Zoom ??= d.Zoom;
         Live ??= d.Live; Hotkeys ??= d.Hotkeys; Recall ??= d.Recall; Save ??= d.Save; Session ??= d.Session;
 
@@ -58,6 +59,7 @@ public sealed class AppSettings
         Highlighter.Color = Color(Highlighter.Color, d.Highlighter.Color);
         Highlighter.WidthDip = Clamp(Highlighter.WidthDip, 4, 80);
         Highlighter.Opacity = Clamp(Highlighter.Opacity, 0.1, 0.9);
+        Eraser.SizeDip = Clamp(Eraser.SizeDip, EraserSettings.Min, EraserSettings.Max);
         Shape.Color = Color(Shape.Color, d.Shape.Color);
         Shape.WidthDip = Clamp(Shape.WidthDip, 1, 30);
         Arrow.Color = Color(Arrow.Color, d.Arrow.Color);
@@ -138,6 +140,8 @@ public sealed class ToolbarSettings
     public double HitTargetDip { get; set; } = 38;
     public double Opacity { get; set; } = 1.0;
     public bool Pinned { get; set; }
+    /// <summary>판서 화면 왼쪽 아래에 지금 고른 도구와 크기를 보여 준다. 복사·저장 결과에는 들어가지 않는다.</summary>
+    public bool ShowCurrentTool { get; set; } = true;
     /// <summary>horizontal | vertical</summary>
     public string Layout { get; set; } = "horizontal";
     public List<string> Palette { get; set; } = new() { "#FF4040", "#FFD43B", "#3DDC84", "#3B9CFF", "#FFFFFF", "#111111" };
@@ -158,6 +162,13 @@ public sealed class HighlighterSettings
     public string Color { get; set; } = "#FFE45C";
     public double WidthDip { get; set; } = 18;
     public double Opacity { get; set; } = 0.38;
+}
+
+public sealed class EraserSettings
+{
+    public const double Min = 8, Max = 120;
+    /// <summary>지우개 원의 지름. 화면 배율과 관계없이 보이는 원이 곧 지워지는 범위다.</summary>
+    public double SizeDip { get; set; } = 28;
 }
 
 public sealed class ShapeSettings
@@ -298,6 +309,8 @@ public static class HotkeyActions
         ["spotlight"] = "F",
         ["focusline"] = "G",
         ["regionCopy"] = "Q",
+        ["sizeDown"] = "[",
+        ["sizeUp"] = "]",
         ["delete"] = "Delete",
         ["clearAll"] = "Ctrl+Delete",
         ["zoomReset"] = "Ctrl+0",
@@ -338,6 +351,8 @@ public static class HotkeyActions
         ["spotlight"] = "스포트라이트",
         ["focusline"] = "한 줄 강조",
         ["regionCopy"] = "선택 영역 복사",
+        ["sizeDown"] = "지우개·펜 크기 줄이기",
+        ["sizeUp"] = "지우개·펜 크기 키우기",
         ["delete"] = "선택 객체 삭제",
         ["clearAll"] = "판서 전체 지우기",
         ["zoomReset"] = "원래 배율",

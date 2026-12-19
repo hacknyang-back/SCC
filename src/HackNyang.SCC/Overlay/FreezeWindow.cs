@@ -70,7 +70,10 @@ public sealed class FreezeWindow : Window
     private Annot? _selected;
     private bool _moveRecorded;
     private Pt _lastMoveImg;
-    private bool _eraseRecorded;
+    private bool _eraseRecorded, _eraseBackdrop, _eraserSizeChanged;
+    private Pt _lastEraseImg;
+    private List<Annot> _eraseTargets = new();
+    private Border? _toolChip;
     private Point _mouse;
     private RectD? _regionSel;
     private WindowEnumerator.WindowItem? _hoverWindow;
@@ -127,7 +130,12 @@ public sealed class FreezeWindow : Window
         _overlay.MouseMove += OnMouseMove;
         _overlay.MouseUp += OnMouseUp;
         _overlay.MouseWheel += OnWheel;
-        _overlay.MouseLeave += (_, _) => { _mouse = new Point(-100, -100); _overlay.InvalidateVisual(); };
+        _overlay.MouseLeave += (_, _) =>
+        {
+            _mouse = new Point(-1000, -1000);
+            if (_eraseTargets.Count > 0) _eraseTargets = new List<Annot>();
+            _overlay.InvalidateVisual();
+        };
         PreviewKeyDown += OnKeyDown;
         PreviewKeyUp += OnKeyUp;
         SourceInitialized += OnSourceInitialized;
@@ -189,6 +197,7 @@ public sealed class FreezeWindow : Window
         _sceneView.RenderTransform = new MatrixTransform(v.Matrix);
         RenderOptions.SetBitmapScalingMode(_sceneView, v.Scale * _dpi > 1.6 ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
         if (_textBox != null && _editingText != null) PositionTextBox();
+        UpdateCursor();
         _overlay.InvalidateVisual();
     }
 
@@ -244,23 +253,23 @@ public sealed class FreezeWindow : Window
             dc.DrawRoundedRectangle(null, new Pen(Brushes.White, 3) { DashStyle = DashStyles.Solid }, sr, 3, 3);
             dc.DrawRoundedRectangle(null, new Pen(accent, 1.5) { DashStyle = new DashStyle(new double[] { 3, 2 }, 0) }, sr, 3, 3);
         }
-        // 브러시 미리보기 원
-        if (!_dragging && !_panning && _mouse.X >= 0 && _textBox == null && !IsOverUi(_mouse))
-        {
-            if (_tool is ToolKind.Pen or ToolKind.Highlighter)
+        // 지우개: 지금 누르면 지워질 판서를 미리 테두리로 알려 준다.
+        if (_tool == ToolKind.Eraser && !_panning)
+            foreach (var a in _eraseTargets)
             {
-                double d = Math.Max(4, CurrentWidthImg() * _view.Scale);
-                var col = ColorUtil.ToColor(_tool == ToolKind.Highlighter ? S.Highlighter.Color : _color);
-                dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(_tool == ToolKind.Highlighter ? (byte)110 : (byte)230, col.R, col.G, col.B)),
-                    new Pen(new SolidColorBrush(Color.FromArgb(200, 255, 255, 255)), 1), _mouse, d / 2 + 0.5, d / 2 + 0.5);
+                var b = a is FocusLineAnnot ? new RectD(0, a.Bounds().Y, _scene.PixelWidth, a.Bounds().H) : a.Bounds();
+                var r = _view.ToScreen(b.Inflate(4 / _view.Scale));
+                dc.DrawRoundedRectangle(EraseFill, EraseDark, r, 5, 5);
+                dc.DrawRoundedRectangle(null, EraseLight, r, 5, 5);
             }
-            else if (_tool == ToolKind.Eraser)
-            {
-                dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)), new Pen(Brushes.White, 1.5), _mouse, 9, 9);
-            }
-        }
         return true;
     }
+
+    private static readonly Brush EraseFill = FrozenBrush(Color.FromArgb(34, 0xFF, 0x74, 0x48));
+    private static readonly Pen EraseDark = FrozenPen(Color.FromArgb(0xC0, 0, 0, 0), 3.4, null);
+    private static readonly Pen EraseLight = FrozenPen(Color.FromRgb(0xFF, 0x9A, 0x78), 1.6, new DashStyle(new double[] { 4, 2.5 }, 0));
+    private static Brush FrozenBrush(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+    private static Pen FrozenPen(Color c, double w, DashStyle? dash) { var p = new Pen(FrozenBrush(c), w) { DashStyle = dash ?? DashStyles.Solid }; p.Freeze(); return p; }
 
     private void DrawLabel(DrawingContext dc, string text, Point at)
     {
@@ -318,9 +327,12 @@ public sealed class FreezeWindow : Window
     {
         CommitText();
         _tool = tool;
+        RefreshEraseTargets();
         if (tool != ToolKind.Select) _selected = null;
         foreach (var (k, b) in _toolButtons) b.IsChecked = k == tool;
         UpdateCursor();
+        RefreshWidthButtons();
+        UpdateToolChip();
         _overlay.InvalidateVisual();
         if (hideToolbar && !S.Toolbar.Pinned) HideToolbar();
     }
@@ -329,13 +341,140 @@ public sealed class FreezeWindow : Window
     {
         if (_mode != FreezeMode.Annotate) { _overlay.Cursor = Cursors.Cross; return; }
         if (_spaceDown || _panning) { _overlay.Cursor = Cursors.SizeAll; return; }
+        double px = _view.Scale;
+        if (px <= 0) return; // 아직 배치 전
+        var color = ColorUtil.ToColor(_color);
         _overlay.Cursor = _tool switch
         {
-            ToolKind.Pen or ToolKind.Highlighter or ToolKind.Eraser => Cursors.None,
-            ToolKind.Text => Cursors.IBeam,
+            ToolKind.Pen => ToolCursors.Brush("pen", color, CurrentWidthImg() * px, _dpi),
+            ToolKind.Highlighter => ToolCursors.Brush("highlighter", WithAlpha(ColorUtil.ToColor(S.Highlighter.Color), 0x90), CurrentWidthImg() * px, _dpi),
+            ToolKind.Eraser => ToolCursors.Eraser(S.Eraser.SizeDip, _dpi),
+            ToolKind.Text => ToolCursors.Text(color, DipToImg(S.Text.SizeDip) * _widthFactor * 1.3 * px, _dpi),
+            ToolKind.Number => ToolCursors.Number(_scene.State.NextNumber(), ColorUtil.ToColor(S.Number.Fill), ColorUtil.ToColor(S.Number.Text), DipToImg(S.Number.DiameterDip) * _widthFactor * px, _dpi),
             ToolKind.Select => Cursors.Arrow,
-            _ => Cursors.Cross,
+            ToolKind.Line or ToolKind.Arrow or ToolKind.Rect or ToolKind.Ellipse => ToolCursors.Cross(ToolIcon(_tool), color, _dpi),
+            _ => ToolCursors.Cross(ToolIcon(_tool), null, _dpi),
         };
+    }
+
+    private static Color WithAlpha(Color c, byte a) => Color.FromArgb(a, c.R, c.G, c.B);
+
+    /// <summary>도구의 아이콘·동작 이름(둘이 같다).</summary>
+    private static string ToolIcon(ToolKind t) => t switch
+    {
+        ToolKind.RegionCopy => "regionCopy",
+        _ => t.ToString().ToLowerInvariant(),
+    };
+
+    // ───────────────────────── 크기 조절·현재 도구 표시 ─────────────────────────
+
+    private bool HasSize => _tool is ToolKind.Pen or ToolKind.Highlighter or ToolKind.Line or ToolKind.Arrow or ToolKind.Rect
+        or ToolKind.Ellipse or ToolKind.Number or ToolKind.Text or ToolKind.Eraser;
+
+    private string SizeText() => _tool switch
+    {
+        ToolKind.Eraser => $"{S.Eraser.SizeDip:0}",
+        ToolKind.Number => $"{S.Number.DiameterDip * _widthFactor:0}",
+        ToolKind.Text => $"{S.Text.SizeDip * _widthFactor:0}",
+        _ => $"{CurrentWidthImg() / DipToImg(1):0.#}",
+    };
+
+    /// <summary>지금 도구의 크기를 한 단계 바꾼다([ ] 키, Shift+휠). 커서에 바로 반영된다.</summary>
+    private void AdjustSize(int dir)
+    {
+        if (!HasSize) { ShowToast("이 도구에는 조절할 크기가 없습니다", 1); return; }
+        if (_tool == ToolKind.Eraser) SetEraserSize(S.Eraser.SizeDip + dir * (S.Eraser.SizeDip + dir < 40 ? 4 : 8));
+        else
+        {
+            _widthFactor = Math.Clamp(_widthFactor * Math.Pow(1.2, dir), 0.3, 6);
+            SizeChangedByUser();
+        }
+    }
+
+    private void SetEraserSize(double dip)
+    {
+        S.Eraser.SizeDip = Math.Clamp(Math.Round(dip), EraserSettings.Min, EraserSettings.Max);
+        _eraserSizeChanged = true; // 저장은 판서를 끝낼 때 한 번만 한다.
+        RefreshEraseTargets();
+        SizeChangedByUser();
+    }
+
+    private void SizeChangedByUser()
+    {
+        UpdateCursor();
+        RefreshWidthButtons();
+        UpdateToolChip();
+        _overlay.InvalidateVisual();
+        ShowToast($"{HotkeyActions.Labels[ToolIcon(_tool)]} 크기 {SizeText()}", 0.9);
+    }
+
+    private void EraserHint() => ShowToast($"지우개 크기 {SizeText()}  ·  {Gesture("sizeDown")} {Gesture("sizeUp")} 키나 Shift+휠로 조절", 1.8);
+
+    private void RefreshWidthButtons()
+    {
+        foreach (var (b, f) in _widthButtons)
+            b.IsChecked = _tool == ToolKind.Eraser ? Math.Abs(S.Eraser.SizeDip - EraserPreset(f)) < 0.5 : Math.Abs(_widthFactor - f) < 0.01;
+    }
+
+    private static double EraserPreset(double factor) => factor < 0.9 ? 16 : factor > 1.1 ? 56 : 28;
+
+    private void UpdateToolChip()
+    {
+        if (_mode != FreezeMode.Annotate || !S.Toolbar.ShowCurrentTool)
+        {
+            if (_toolChip != null) _toolChip.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_toolChip == null)
+        {
+            _toolChip = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0xE0, 0x1B, 0x1D, 0x23)), BorderThickness = new Thickness(1),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x55, 255, 255, 255)), CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(10, 6, 12, 6), IsHitTestVisible = false,
+            };
+            _ui.Children.Add(_toolChip);
+            Canvas.SetLeft(_toolChip, 16); Canvas.SetBottom(_toolChip, 16);
+        }
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(new ContentControl { Content = Icons.Make(ToolIcon(_tool), 18, 2), Foreground = (Brush)FindResource("Tb.Accent"), Focusable = false });
+        row.Children.Add(new TextBlock
+        {
+            Text = HotkeyActions.Labels[ToolIcon(_tool)] + (HasSize ? "  " + SizeText() : ""), Foreground = Brushes.White, FontSize = 13, FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(7, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+        });
+        string? hex = _tool switch
+        {
+            ToolKind.Highlighter => S.Highlighter.Color,
+            ToolKind.Pen or ToolKind.Line or ToolKind.Arrow or ToolKind.Rect or ToolKind.Ellipse or ToolKind.Text => _color,
+            _ => null,
+        };
+        if (hex != null) row.Children.Add(new Border
+        {
+            Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+            Background = new SolidColorBrush(ColorUtil.ToColor(hex)), BorderBrush = Brushes.White, BorderThickness = new Thickness(1),
+        });
+        _toolChip.Child = row;
+        _toolChip.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>표시가 그리는 자리를 가리지 않게 마우스가 다가오면 비켜 준다.</summary>
+    private void FadeChipNear(Point p)
+    {
+        if (_toolChip == null) return;
+        bool near = p.X < _toolChip.ActualWidth + 70 && p.Y > ActualHeight - _toolChip.ActualHeight - 70;
+        _toolChip.Opacity = near ? 0.12 : 1;
+    }
+
+    private double EraserRadiusImg => S.Eraser.SizeDip / 2 / _view.Scale;
+
+    private void RefreshEraseTargets()
+    {
+        var next = _tool == ToolKind.Eraser && _mouse.X > -500 && _view.Scale > 0
+            ? Eraser.Targets(_scene.State.Objects, _view.ToImage(_mouse), EraserRadiusImg) : new List<Annot>();
+        if (next.SequenceEqual(_eraseTargets)) return;
+        _eraseTargets = next;
+        _overlay.InvalidateVisual();
     }
 
     // ───────────────────────── 마우스 ─────────────────────────
@@ -429,7 +568,11 @@ public sealed class FreezeWindow : Window
                 e.Handled = true; return;
             case ToolKind.Eraser:
                 _eraseRecorded = false;
+                _lastEraseImg = img;
+                // 바탕 효과(가리기·스포트라이트)는 그 위를 직접 눌렀을 때만 지운다. 글자를 문지르다 가리기가 풀리지 않게 한다.
+                _eraseBackdrop = Eraser.Targets(_scene.State.Objects, img, EraserRadiusImg, allowBackdrop: false).Count == 0;
                 EraseAt(img);
+                _eraseBackdrop = false;
                 break;
             case ToolKind.Select:
                 _selected = ShapeRecognizer.HitTop(_scene.State.Objects, img, tol);
@@ -446,6 +589,7 @@ public sealed class FreezeWindow : Window
     {
         var p = e.GetPosition(_overlay);
         _mouse = p;
+        FadeChipNear(p);
         var img = _view.ToImage(p);
 
         if (_panning)
@@ -463,7 +607,13 @@ public sealed class FreezeWindow : Window
             return;
         }
 
-        if (!_dragging) { _overlay.InvalidateVisual(); return; }
+        if (!_dragging)
+        {
+            // 커서는 Windows 가 움직인다. 판서 중이 아닐 때는 지우개 대상이 바뀔 때만 다시 그린다.
+            if (_mode != FreezeMode.Annotate) _overlay.InvalidateVisual();
+            else if (_tool == ToolKind.Eraser) RefreshEraseTargets();
+            return;
+        }
         bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
 
         if (_mode == FreezeMode.Region)
@@ -500,7 +650,12 @@ public sealed class FreezeWindow : Window
                 break;
         }
         if (_tool is ToolKind.Crop or ToolKind.RegionCopy) _regionSel = RectD.FromPoints(ClampImg(_dragStartImg), ClampImg(img));
-        if (_tool == ToolKind.Eraser) EraseAt(img);
+        if (_tool == ToolKind.Eraser)
+        {
+            foreach (var step in Eraser.Path(_lastEraseImg, img, EraserRadiusImg)) EraseAt(step);
+            _lastEraseImg = img;
+            return;
+        }
         if (_tool == ToolKind.Select && _selected != null)
         {
             var d = img - _lastMoveImg;
@@ -567,6 +722,7 @@ public sealed class FreezeWindow : Window
             var sel = _regionSel; _regionSel = null;
             if (sel is { } c && c.W > minDrag && c.H > minDrag) CopyRegion(c);
         }
+        RefreshEraseTargets();
         _overlay.InvalidateVisual();
         e.Handled = true;
     }
@@ -581,6 +737,7 @@ public sealed class FreezeWindow : Window
     private void OnWheel(object sender, MouseWheelEventArgs e)
     {
         if (_mode != FreezeMode.Annotate) return;
+        if (Keyboard.Modifiers == ModifierKeys.Shift) { if (!_dragging) AdjustSize(Math.Sign(e.Delta)); e.Handled = true; return; }
         var p = e.GetPosition(_overlay);
         double factor = e.Delta > 0 ? S.Zoom.Step : 1 / S.Zoom.Step;
         double newZoom = Math.Clamp(_zoom * factor, 1.0, S.Zoom.Max);
@@ -628,6 +785,8 @@ public sealed class FreezeWindow : Window
         _overlay.InvalidateVisual();
         _host.OnSceneChanged(_scene);
         UpdateSceneButtons();
+        if (_tool == ToolKind.Number) UpdateCursor(); // 다음 번호 미리보기
+        RefreshEraseTargets();
     }
 
     private void AddNumber(Pt at)
@@ -655,10 +814,10 @@ public sealed class FreezeWindow : Window
 
     private void EraseAt(Pt img)
     {
-        var hit = ShapeRecognizer.HitTop(_scene.State.Objects, img, 9 / _view.Scale);
-        if (hit == null) return;
+        var hits = Eraser.Targets(_scene.State.Objects, img, EraserRadiusImg, _eraseBackdrop);
+        if (hits.Count == 0) return;
         if (!_eraseRecorded) { _scene.History.Record(_scene.State); _eraseRecorded = true; }
-        _scene.State.Objects.Remove(hit);
+        foreach (var hit in hits) _scene.State.Objects.Remove(hit);
         _scene.Dirty = true;
         AfterChange();
     }
@@ -867,13 +1026,15 @@ public sealed class FreezeWindow : Window
             case "ellipse": SetTool(ToolKind.Ellipse); break;
             case "number": SetTool(ToolKind.Number); break;
             case "text": SetTool(ToolKind.Text); break;
-            case "eraser": SetTool(ToolKind.Eraser); break;
+            case "eraser": SetTool(ToolKind.Eraser); EraserHint(); break;
             case "redact": SetTool(ToolKind.Redact); ShowToast("불투명 가리기: 학생 배포본의 개인정보는 이 도구로 가리세요", 2.2); break;
             case "mosaic": SetTool(ToolKind.Mosaic); ShowToast("모자이크는 정보를 완전히 지우지 못할 수 있습니다", 2.2); break;
             case "crop": SetTool(ToolKind.Crop); ShowToast("자를 영역을 드래그 · 클릭하면 자르기 해제", 1.8); break;
             case "spotlight": SetTool(ToolKind.Spotlight); break;
             case "focusline": SetTool(ToolKind.FocusLine); ShowToast("강조할 줄을 클릭하거나 위아래로 드래그 · ↑↓로 이동", 2); break;
             case "regionCopy": SetTool(ToolKind.RegionCopy); ShowToast("복사할 영역을 드래그하세요", 1.4); break;
+            case "sizeDown": AdjustSize(-1); break;
+            case "sizeUp": AdjustSize(+1); break;
             case "delete": DeleteSelected(); break;
             case "clearAll": ClearAll(); break;
             case "zoomReset": ResetView(); ShowZoom(); break;
@@ -902,6 +1063,8 @@ public sealed class FreezeWindow : Window
             AfterChange();
         }
         RefreshSwatches();
+        UpdateCursor();
+        UpdateToolChip();
         _overlay.InvalidateVisual();
         if (_tool is ToolKind.Highlighter or ToolKind.Eraser or ToolKind.Select or ToolKind.Redact or ToolKind.Mosaic
             or ToolKind.Spotlight or ToolKind.FocusLine or ToolKind.Crop or ToolKind.RegionCopy)
@@ -921,8 +1084,7 @@ public sealed class FreezeWindow : Window
 
     private void CopyRegion(RectD r)
     {
-        var full = Renderer.Flatten(_scene.Image, _scene.State, applyCrop: false);
-        var part = Renderer.Crop(full, r);
+        var part = Renderer.Flatten(_scene.Image, _scene.State, region: r);
         if (_host.CopyImage(part, out var err)) ShowToast($"선택 영역 {part.PixelWidth}×{part.PixelHeight} 을 복사했습니다", 1.4);
         else ShowToast("복사 실패: " + err, 3);
     }
@@ -967,11 +1129,13 @@ public sealed class FreezeWindow : Window
     public void SwitchTo(Scene target)
     {
         if (target == _scene) return;
+        try { _ = target.Image; }
+        catch (Exception ex) { ShowToast(ex.Message, 3); return; }
         var leaving = _scene;
         _host.OnSceneLeft(leaving);
         if (!leaving.HasAnnotations && !leaving.Kept && _host.Recall.Contains(leaving) && !leaving.EverAnnotated) _host.Recall.Remove(leaving);
         _scene = target;
-        _selected = null; _preview = null;
+        _selected = null; _preview = null; _eraseTargets = new List<Annot>();
         _sceneView.Scene = target;
         ResetView();
         UpdateSceneButtons();
@@ -1003,7 +1167,10 @@ public sealed class FreezeWindow : Window
     {
         base.OnClosed(e);
         _closing = true;
+        _toastTimer?.Stop();
+        if (_eraserSizeChanged) _host.Store.Save();
         if (_mode == FreezeMode.Annotate) _host.OnSceneLeft(_scene);
+        _sceneView.Scene = null; // 창이 수거되기 전에도 원본 비트맵을 바로 놓는다.
         Finished?.Invoke(this);
         // 원래 앱으로 입력을 돌려준다.
         if (_returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo)) NativeMethods.ForceForeground(_returnTo);
@@ -1102,7 +1269,7 @@ public sealed class FreezeWindow : Window
         {
             var tb = new ToggleButton { Width = hit, Height = hit, Style = (Style)FindResource("Tb.Toggle"), Content = Icons.Make(iconKey, icon) };
             tb.ToolTip = Tip(HotkeyActions.Labels[action], action);
-            tb.Click += (_, _) => SetTool(kind);
+            tb.Click += (_, _) => { SetTool(kind); if (kind == ToolKind.Eraser) EraserHint(); };
             _toolButtons[kind] = tb;
             return tb;
         }
@@ -1172,9 +1339,13 @@ public sealed class FreezeWindow : Window
         {
             var t = new ToggleButton { Width = hit, Height = hit, Style = (Style)FindResource("Tb.Toggle"), IsChecked = Math.Abs(_widthFactor - f) < 0.01 };
             t.Content = new Border { Width = 18, Height = Math.Max(2, 3.5 * f), CornerRadius = new CornerRadius(2), Background = (Brush)FindResource("Tb.Icon") };
-            t.ToolTip = Tip("두께 " + label, null);
+            t.ToolTip = Tip("크기 " + label + " · 세밀하게는 [ ] 키나 Shift+휠", null);
             var factor = f;
-            t.Click += (_, _) => { _widthFactor = factor; foreach (var (b, ff) in _widthButtons) b.IsChecked = Math.Abs(ff - factor) < 0.01; _overlay.InvalidateVisual(); };
+            t.Click += (_, _) =>
+            {
+                if (_tool == ToolKind.Eraser) SetEraserSize(EraserPreset(factor));
+                else { _widthFactor = factor; SizeChangedByUser(); }
+            };
             _widthButtons.Add((t, f));
             gStyle.Children.Add(t);
         }
@@ -1263,6 +1434,7 @@ public sealed class FreezeWindow : Window
         _toolbar.MouseRightButtonDown += (_, e) => e.Handled = true;
         _ui.Children.Add(_toolbar);
         foreach (var (k, b) in _toolButtons) b.IsChecked = k == _tool;
+        RefreshWidthButtons();
         RefreshSwatches();
         UpdateSceneButtons();
     }
@@ -1361,7 +1533,7 @@ public sealed class FreezeWindow : Window
             var scene = s;
             double tw = 168, th = Math.Max(40, tw * s.PixelHeight / (double)s.PixelWidth);
             th = Math.Min(th, 110);
-            var img = new Image { Source = s.Image, Width = tw, Height = th, Stretch = Stretch.UniformToFill };
+            var img = new Image { Source = s.Pixels.Thumbnail(), Width = tw, Height = th, Stretch = Stretch.UniformToFill };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
             var thumbHost = new Grid { Width = tw, Height = th, ClipToBounds = true };
             thumbHost.Children.Add(img);

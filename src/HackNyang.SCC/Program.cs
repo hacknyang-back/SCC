@@ -10,8 +10,8 @@ namespace HackNyang.SCC;
 
 public static class Program
 {
-    private const string MutexName = "HackNyang.SCC.SingleInstance";
-    private const string SignalPrefix = "HackNyang.SCC.Signal.";
+    private static readonly string MutexName = "HackNyang.SCC.SingleInstance" + AppInfo.Profile;
+    private static readonly string SignalPrefix = "HackNyang.SCC." + AppInfo.Profile + "Signal.";
 
     /// <summary>
     /// 명령줄 동작. 바로가기나 다른 프로그램에서 "HackNyang.SCC.exe --settings"처럼 부를 수 있다.
@@ -28,6 +28,7 @@ public static class Program
         ["settings"] = c => c.OpenSettings(),
         ["sessions"] = c => c.OpenSessionManager(),
         ["welcome"] = c => c.ShowWelcome(),
+        ["finish"] = c => c.FinishFreeze(),
         ["exit"] = c => c.Exit(),
     };
 
@@ -37,6 +38,12 @@ public static class Program
         if (args.Length == 2 && args[0] == "--export-icon")
         {
             IconExport.Write(args[1]);
+            return 0;
+        }
+
+        if (args.Length == 2 && args[0] == "--export-art")
+        {
+            IconExport.WriteArt(args[1]);
             return 0;
         }
 

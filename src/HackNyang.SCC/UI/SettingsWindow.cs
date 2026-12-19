@@ -58,7 +58,7 @@ public sealed class SettingsWindow : Window
         var navs = new StackPanel { Margin = new Thickness(12, 0, 12, 12) };
         foreach (var (key, label) in new[]
         {
-            ("general", "일반"), ("toolbar", "도구 모음"), ("pen", "펜·도형·화살표"), ("number", "번호·텍스트"),
+            ("general", "일반"), ("toolbar", "도구 모음"), ("pen", "펜·지우개·도형"), ("number", "번호·텍스트"),
             ("mask", "가리기·시선 유도·확대"), ("hotkeys", "단축키"), ("recall", "기록·저장"), ("live", "실시간 판서"), ("about", "정보·복구"),
         })
         {
@@ -175,7 +175,8 @@ public sealed class SettingsWindow : Window
             Ui.Row("고정 모드", "켜면 도구를 골라도 도구 모음이 사라지지 않습니다.", Ui.Switch(S.Toolbar.Pinned, v => { S.Toolbar.Pinned = v; Changed(); })),
             Ui.Row("아이콘 크기", null, Ui.Slider(14, 40, S.Toolbar.IconDip, 1, Dip, v => { S.Toolbar.IconDip = v; if (S.Toolbar.HitTargetDip < v + 6) S.Toolbar.HitTargetDip = v + 6; Changed(); })),
             Ui.Row("누르는 영역 크기", "아이콘보다 크게 두면 작은 아이콘도 누르기 쉽습니다.", Ui.Slider(24, 64, S.Toolbar.HitTargetDip, 1, Dip, v => { S.Toolbar.HitTargetDip = v; Changed(); })),
-            Ui.Row("투명도", null, Ui.Slider(0.4, 1, S.Toolbar.Opacity, 0.02, Pct, v => { S.Toolbar.Opacity = v; Changed(); }))
+            Ui.Row("투명도", null, Ui.Slider(0.4, 1, S.Toolbar.Opacity, 0.02, Pct, v => { S.Toolbar.Opacity = v; Changed(); })),
+            Ui.Row("현재 도구 표시", "판서 화면 왼쪽 아래에 고른 도구와 크기를 보여 줍니다. 복사·저장 결과에는 들어가지 않습니다.", Ui.Switch(S.Toolbar.ShowCurrentTool, v => { S.Toolbar.ShowCurrentTool = v; Changed(); }))
         )));
         p.Children.Add(Ui.H2("팔레트 (1~6 키)"));
         var pal = new WrapPanel();
@@ -200,7 +201,7 @@ public sealed class SettingsWindow : Window
 
     private UIElement PenPage()
     {
-        var p = Page("펜·도형·화살표", "굵기는 정지 화면 1:1 기준 DIP. 아래 미리보기는 실제 크기입니다.");
+        var p = Page("펜·지우개·도형", "굵기는 정지 화면 1:1 기준 DIP. 아래 미리보기는 실제 크기입니다.");
         p.Children.Add(PreviewCard());
         p.Children.Add(Ui.H2("펜"));
         p.Children.Add(Ui.Card(Ui.Rows(
@@ -208,6 +209,11 @@ public sealed class SettingsWindow : Window
             Ui.Row("굵기", null, Ui.Slider(1, 16, S.Pen.WidthDip, 0.5, Dip, v => { S.Pen.WidthDip = v; Changed(); })),
             Ui.Row("도형 보정", "손으로 그린 직선·사각형·타원을 반듯하게. 잘못 보정되면 실행 취소 한 번으로 원래 필기.", Ui.Switch(S.Pen.ShapeAssist, v => { S.Pen.ShapeAssist = v; Changed(); })),
             Ui.Row("펜에도 대비 외곽선", null, Ui.Switch(S.Pen.Outline, v => { S.Pen.Outline = v; Changed(); }))
+        )));
+        p.Children.Add(Ui.H2("지우개"));
+        p.Children.Add(Ui.Card(Ui.Rows(
+            Ui.Row("크기", "판서 화면에 보이는 원이 곧 지워지는 범위입니다. 판서 중에는 [ ] 키나 Shift+휠로 바로 바꿉니다.",
+                Ui.Slider(EraserSettings.Min, EraserSettings.Max, S.Eraser.SizeDip, 2, Dip, v => { S.Eraser.SizeDip = v; Changed(); }))
         )));
         p.Children.Add(Ui.H2("형광펜"));
         p.Children.Add(Ui.Card(Ui.Rows(
@@ -448,7 +454,7 @@ public sealed class SettingsWindow : Window
 
     private UIElement PreviewCard()
     {
-        _preview = new PreviewCanvas(S) { Height = 170 };
+        _preview = new PreviewCanvas(S) { Height = 190 };
         var b = new Border { CornerRadius = new CornerRadius(12), ClipToBounds = true, Child = _preview, Margin = new Thickness(0, 0, 0, 6) };
         b.SetResourceReference(Border.BorderBrushProperty, "Scc.Border");
         b.BorderThickness = new Thickness(1);
@@ -576,9 +582,12 @@ public sealed class PreviewCanvas : FrameworkElement
             dc.DrawText(new FormattedText(t, System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, mono, 13, b, dpi), new Point(x, y));
         var green = new SolidColorBrush(Color.FromRgb(0x5F, 0xD7, 0x87));
         var gray = new SolidColorBrush(Color.FromRgb(0xCC, 0xCC, 0xCC));
-        Line("root@ubuntu:~# mount /dev/sdb1 /mnt/data", 14, 14, green);
-        Line("root@ubuntu:~# df -h /mnt/data", 14, 34, green);
-        Line("/dev/sdb1   20G  1.2G   18G   7% /mnt/data", 14, 54, gray);
+        // 왼쪽 견본이 오른쪽으로 넘어가지 않게 반쪽마다 잘라 그린다.
+        dc.PushClip(new RectangleGeometry(new Rect(0, 0, half, h)));
+        Line("root@ubuntu:~# mount /dev/sdb1 /mnt", 14, 14, green);
+        Line("root@ubuntu:~# df -h /mnt", 14, 34, green);
+        Line("/dev/sdb1   20G  1.2G   18G   7%", 14, 54, gray);
+        dc.Pop();
         var dark = new SolidColorBrush(Color.FromRgb(0x22, 0x22, 0x22));
         Line("서버 관리자  ›  로컬 서버", half + 14, 14, dark);
         Line("컴퓨터 이름     WIN-SRV01", half + 14, 40, dark);
@@ -587,31 +596,39 @@ public sealed class PreviewCanvas : FrameworkElement
         foreach (var side in new[] { 0.0, half })
         {
             dc.PushTransform(new TranslateTransform(side, 0));
+            dc.PushClip(new RectangleGeometry(new Rect(0, 0, half, h)));
+            const double rowA = 106, rowB = 154; // 위 줄: 펜·화살표·지우개, 아래 줄: 텍스트·번호
             Renderer.DrawAnnot(dc, new StrokeAnnot
             {
                 Highlighter = true, Color = _s.Highlighter.Color, Width = _s.Highlighter.WidthDip, Opacity = _s.Highlighter.Opacity,
                 Points = { new Pt(14, 62), new Pt(half - 40, 62) },
             });
             var pen = new StrokeAnnot { Color = _s.Pen.Color, Width = _s.Pen.WidthDip, Outline = _s.Pen.Outline, OutlineColor = _s.Outline.Color, OutlineWidth = _s.Outline.WidthDip };
-            for (int i = 0; i <= 30; i++) pen.Points.Add(new Pt(20 + i * 5, 110 + Math.Sin(i / 4.0) * 10));
+            for (int i = 0; i <= 30; i++) pen.Points.Add(new Pt(18 + i * half * 0.012, rowA + Math.Sin(i / 4.0) * 9));
             Renderer.DrawAnnot(dc, pen);
             Renderer.DrawAnnot(dc, new ArrowAnnot
             {
-                P1 = new Pt(200, 140), P2 = new Pt(250, 92), Color = _s.Arrow.Color, Width = _s.Arrow.WidthDip, Head = _s.Arrow.HeadDip,
+                P1 = new Pt(half * 0.48, rowA + 16), P2 = new Pt(half * 0.48 + 52, rowA - 16), Color = _s.Arrow.Color, Width = _s.Arrow.WidthDip, Head = _s.Arrow.HeadDip,
                 Outline = _s.Arrow.Outline, OutlineColor = _s.Outline.Color, OutlineWidth = _s.Outline.WidthDip,
             });
-            for (int n = 0; n < 3; n++)
+            double step = _s.Number.DiameterDip + 8;
+            int count = Math.Clamp((int)((half - 172) / step), 1, 3);
+            for (int n = 0; n < count; n++)
                 Renderer.DrawAnnot(dc, new NumberAnnot
                 {
-                    Center = new Pt(290 + n * (_s.Number.DiameterDip + 8), 118), Value = _s.Number.Start + n, Diameter = _s.Number.DiameterDip,
+                    Center = new Pt(half - 16 - _s.Number.DiameterDip / 2 - (count - 1 - n) * step, rowB), Value = _s.Number.Start + n, Diameter = _s.Number.DiameterDip,
                     Color = _s.Number.Fill, TextColor = _s.Number.Text, Outline = _s.Number.Outline, OutlineColor = _s.Outline.Color, OutlineWidth = _s.Outline.WidthDip,
                 });
             Renderer.DrawAnnot(dc, new TextAnnot
             {
-                Position = new Pt(20, 124), Text = "마운트 경로", FontSize = _s.Text.SizeDip, Font = _s.Text.Font, Bold = _s.Text.Bold,
+                Position = new Pt(18, rowB - _s.Text.SizeDip * 0.68), Text = "마운트 경로", FontSize = _s.Text.SizeDip, Font = _s.Text.Font, Bold = _s.Text.Bold,
                 Color = _s.Text.Color, Outline = _s.Text.Outline, OutlineColor = _s.Outline.Color, OutlineWidth = _s.Outline.WidthDip,
                 BackColor = _s.Text.Background ? _s.Text.BackColor : null,
             });
+            var ec = new Point(half - 40, rowA); double er = _s.Eraser.SizeDip / 2;
+            dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)), new Pen(new SolidColorBrush(Color.FromArgb(0xE6, 0x12, 0x14, 0x1A)), 4.2), ec, er, er);
+            dc.DrawEllipse(null, new Pen(Brushes.White, 1.8), ec, er, er);
+            dc.Pop();
             dc.Pop();
         }
     }

@@ -35,6 +35,7 @@ public readonly record struct ViewTransform(double Scale, double OffsetX, double
 public sealed class SceneView : FrameworkElement
 {
     private Scene? _scene;
+    private BitmapSource? _image; // 보고 있는 동안 원본을 붙잡아 둔다.
     public Func<Annot, bool>? Skip { get; set; }
     public bool ShowCrop { get; set; } = true;
 
@@ -43,6 +44,7 @@ public sealed class SceneView : FrameworkElement
         get => _scene;
         set
         {
+            _image = value?.Image;
             _scene = value;
             if (value != null) { Width = value.PixelWidth; Height = value.PixelHeight; }
             InvalidateVisual();
@@ -57,8 +59,8 @@ public sealed class SceneView : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
-        if (_scene == null) return;
-        Renderer.RenderScene(dc, _scene.Image, _scene.State, int.MaxValue, Skip);
+        if (_scene == null || _image == null) return;
+        Renderer.RenderScene(dc, _image, _scene.State, int.MaxValue, Skip);
         if (ShowCrop && _scene.State.Crop is { } crop)
         {
             var full = new Rect(0, 0, _scene.PixelWidth, _scene.PixelHeight);

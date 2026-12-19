@@ -49,14 +49,11 @@ public static class ScreenCapturer
             if (!BitBlt(memDc, 0, 0, rect.Width, rect.Height, screenDc, rect.X, rect.Y, SRCCOPY | CAPTUREBLT))
                 throw new InvalidOperationException("화면 복사(BitBlt)에 실패했습니다. 잠금 화면이나 보안 데스크톱일 수 있습니다.");
 
-            int stride = rect.Width * 4;
-            var buffer = new byte[stride * rect.Height];
-            Marshal.Copy(bits, buffer, 0, buffer.Length);
-            // GDI 32bpp 는 알파가 0 이다 — 불투명으로 맞춘다.
-            for (int i = 3; i < buffer.Length; i += 4) buffer[i] = 255;
-            bool black = LooksBlack(buffer, rect.Width, rect.Height);
-            var bmp = BitmapSource.Create(rect.Width, rect.Height, 96, 96, PixelFormats.Bgra32, null, buffer, stride);
-            bmp.Freeze();
+            GdiFlush();
+            bool black;
+            unsafe { black = LooksBlack(new ReadOnlySpan<byte>((void*)bits, checked(rect.Width * rect.Height * 4)), rect.Width, rect.Height); }
+            // GDI 32bpp 는 알파가 0 이다. 캡처 버퍼에서 바로 불투명 비트맵을 만들어 33MB 중간 사본을 없앤다.
+            var bmp = Annotation.PixelTools.FromMemory(bits, rect.Width, rect.Height);
             Core.Log.Info($"캡처 {source} {rect.Width}x{rect.Height} @({rect.X},{rect.Y}) {sw.ElapsedMilliseconds}ms");
             return new CaptureResult { Image = bmp, ScreenRect = rect, CapturedAt = DateTime.Now, LooksBlack = black, Source = source };
         }
@@ -72,7 +69,7 @@ public static class ScreenCapturer
     public static CaptureResult CaptureMonitor(MonitorInfo m) => Capture(m.Bounds, "monitor");
     public static CaptureResult CaptureVirtualScreen() => Capture(Monitors.VirtualScreen(), "virtual");
 
-    internal static bool LooksBlack(byte[] bgra, int w, int h)
+    internal static bool LooksBlack(ReadOnlySpan<byte> bgra, int w, int h)
     {
         // 격자 표본 ~2500점. 하나라도 밝으면 정상.
         int stepX = Math.Max(1, w / 50), stepY = Math.Max(1, h / 50);

@@ -27,11 +27,12 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw '자동 테스트 실패 — 빌드를 멈춥니다.' }
 }
 
+# EXE 내부 압축은 끈다. 켜면 EXE 는 절반이 되지만 실행할 때마다 메모리에 풀어 대기 메모리와 시작 시간이 늘어난다. ZIP 크기는 거의 같다.
 Write-Host '-- 게시(win-x64, 자체 포함, 단일 파일)'
 $publish = Join-Path $root "publish\$version"
 if (Test-Path $publish) { Remove-Item -Recurse -Force $publish }
 dotnet publish (Join-Path $root 'src\HackNyang.SCC\HackNyang.SCC.csproj') -c Release -r win-x64 --self-contained true `
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
+    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=true `
     -p:DebugType=none -p:GenerateDocumentationFile=false -o $publish -nologo
 if ($LASTEXITCODE -ne 0) { throw '게시 실패' }
 

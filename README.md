@@ -1,7 +1,9 @@
+![HackNyang SCC](docs/images/hero.png)
+
 # HackNyang SCC — Screen Capture Center
 
 강의 화면을 그 자리에서 멈추고, 바로 빨간펜으로 표시하고, 복사한 뒤 Esc 한 번으로 원래 화면에 돌아오는 Windows 도구입니다.
-트레이에서는 캡처냥 **Snap**이 기다립니다.
+트레이에서는 공식 캐릭터 **Snap(스냅)**이 기다립니다.
 
 - Windows 10·11 x64, 설치 없이 EXE 하나로 실행합니다. 관리자 권한이 필요 없습니다.
 - 광고, 회원가입, 업로드, 사용 통계, AI, 서버 연결이 없습니다. 모든 파일은 이 PC에만 저장됩니다.
@@ -25,12 +27,15 @@
 | 실행 취소 / 다시 실행 | Ctrl+Z / Ctrl+Y | 전체 지우기 | Ctrl+Delete |
 | 펜 / 형광펜 | P / H | 직선 / 화살표 | L / A |
 | 사각형 / 타원 | R / E | 번호 / 텍스트 | N / T |
-| 선택·이동 / 지우개 | V / X | 가리기 / 모자이크 | B / M |
+| 선택·이동 / 지우개 | V / X | 지우개·펜 크기 | [ / ] 또는 Shift+휠 |
+| 원래 배율 | Ctrl+0 | 가리기 / 모자이크 | B / M |
 | 스포트라이트 / 한 줄 강조 | F / G | 자르기 / 영역 복사 | C / Q |
 | 색 1~6 | 1~6 | 번호 초기화 | Ctrl+N |
 | 이전 / 다음 장면 | ← / → | 최근 장면 띠 | Ctrl+R |
-| 장면 보관 | Ctrl+K | 원래 배율 | Ctrl+0 |
+| 장면 보관 | Ctrl+K | | |
 
+- 지우개를 고르면 커서가 원으로 바뀝니다. 원에 닿은 판서가 획·도형 단위로 지워지고, 지워질 대상에는 미리 테두리가 생깁니다. 가리기와 스포트라이트는 그 위를 직접 눌렀을 때만 지워집니다.
+- 커서마다 작은 도구 그림이 붙고, 화면 왼쪽 아래에 지금 고른 도구와 크기가 보입니다(설정 → 도구 모음에서 끌 수 있고 결과 이미지에는 들어가지 않습니다).
 - 마우스 휠: 커서 기준 확대·축소. 휠 버튼 드래그 또는 Space+드래그: 화면 이동.
 - Shift를 누르고 그리면 직선·화살표는 45° 단위, 사각형·타원은 정사각형·원이 됩니다.
 - 도형 보정이 켜져 있으면 손으로 그린 직선·사각형·타원을 정리합니다. 원치 않으면 Ctrl+Z 한 번으로 손그림으로 돌아갑니다.
@@ -43,7 +48,7 @@
 명령줄로도 부를 수 있습니다(바로가기, 다른 앱 버튼용). 이미 실행 중이면 실행 중인 앱에 전달됩니다.
 
 ```
-HackNyang.SCC.exe --freeze | --region | --window | --virtual | --recall | --live | --settings | --sessions | --exit
+HackNyang.SCC.exe --freeze | --region | --window | --virtual | --recall | --live | --settings | --sessions | --welcome | --finish | --exit
 ```
 
 ## 설정 파일
@@ -64,7 +69,7 @@ HackNyang.SCC.exe --freeze | --region | --window | --virtual | --recall | --live
 | 강의 세션 프로젝트 | `문서\HackNyang SCC\Projects` |
 | 로그 | `%LOCALAPPDATA%\HackNyang\SCC\logs\scc.log` |
 
-최근 장면(Recall)은 메모리에만 둡니다. 기본 12장, 128MB 상한이며 종료하면 지웁니다.
+최근 장면(Recall)은 메모리에만 둡니다. 보고 있지 않은 장면은 화질 손실 없이 압축해 둡니다. 기본 12장, 128MB 상한이며 종료하면 지웁니다.
 
 ## 강의 세션과 학생용 내보내기
 
@@ -87,7 +92,7 @@ HackNyang.SCC.exe --freeze | --region | --window | --virtual | --recall | --live
 각 ZIP과 EXE의 SHA-256은 같은 폴더의 `SHA256SUMS.txt`에 있습니다.
 
 ```powershell
-Get-FileHash .\HackNyang.SCC-0.1.0-preview.001-win-x64.zip -Algorithm SHA256
+Get-FileHash .\HackNyang.SCC-0.1.0-preview.002-win-x64.zip -Algorithm SHA256
 ```
 
 ## 빌드

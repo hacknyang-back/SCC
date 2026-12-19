@@ -66,10 +66,13 @@ public static class SceneSerializer
         return doc;
     }
 
-    public static Scene FromDocument(SceneDocument d, BitmapSource image, string? folder) => new Scene
+    public static Scene FromDocument(SceneDocument d, BitmapSource image, string? folder) =>
+        FromDocument(d, new SceneImage(image), Scene.HashPixels(image), folder);
+
+    private static Scene FromDocument(SceneDocument d, SceneImage pixels, ulong hash, string? folder) => new Scene
     {
         Id = string.IsNullOrEmpty(d.Id) ? Guid.NewGuid().ToString("N")[..12] : d.Id,
-        Image = image, CapturedAt = d.CapturedAt, Source = d.Source, ImageHash = Scene.HashPixels(image),
+        Pixels = pixels, CapturedAt = d.CapturedAt, Source = d.Source, ImageHash = hash,
         Title = d.Title ?? "", Description = d.Description ?? "", Command = d.Command ?? "", Notes = d.Notes ?? "",
         Excluded = d.Excluded, Kept = d.Kept, Order = d.Order, ProjectFolder = folder, EverAnnotated = d.Objects.Count > 0,
         State = new SceneState { Objects = d.Objects, Crop = d.Crop, NumberStart = d.NumberStart, NumberAfterId = d.NumberAfterId },
@@ -92,17 +95,7 @@ public static class SceneSerializer
     public static BitmapSource LoadPng(string path)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var dec = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-        BitmapSource frame = dec.Frames[0];
-        if (frame.Format != System.Windows.Media.PixelFormats.Bgra32)
-            frame = new FormatConvertedBitmap(frame, System.Windows.Media.PixelFormats.Bgra32, null, 0);
-        // 96 DPI 로 정규화(이미지 픽셀 = 렌더 단위).
-        int stride = frame.PixelWidth * 4;
-        var buf = new byte[stride * frame.PixelHeight];
-        frame.CopyPixels(buf, stride, 0);
-        var bmp = BitmapSource.Create(frame.PixelWidth, frame.PixelHeight, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, buf, stride);
-        bmp.Freeze();
-        return bmp;
+        return PixelTools.Decode(fs); // 96 DPI 로 정규화된다(이미지 픽셀 = 렌더 단위).
     }
 
     /// <summary>개인 프로젝트 장면 폴더: original.png + scene.json.</summary>
@@ -111,6 +104,7 @@ public static class SceneSerializer
         Directory.CreateDirectory(folder);
         var png = Path.Combine(folder, "original.png");
         if (!File.Exists(png)) SavePng(s.Image, png);
+        s.Pixels.AttachFile(png);
         SettingsStore.WriteAtomic(Path.Combine(folder, "scene.json"), Serialize(s));
         s.ProjectFolder = folder;
         s.Dirty = false;
@@ -119,7 +113,7 @@ public static class SceneSerializer
     public static Scene LoadFromFolder(string folder)
     {
         var doc = Deserialize(File.ReadAllText(Path.Combine(folder, "scene.json"), Encoding.UTF8));
-        var img = LoadPng(Path.Combine(folder, "original.png"));
-        return FromDocument(doc, img, folder);
+        // 픽셀은 볼 때 읽는다. 장면이 많은 강의도 원본을 한꺼번에 메모리에 올리지 않는다.
+        return FromDocument(doc, SceneImage.FromFile(Path.Combine(folder, "original.png")), 0, folder);
     }
 }

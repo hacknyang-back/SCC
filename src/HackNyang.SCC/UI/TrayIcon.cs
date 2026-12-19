@@ -1,8 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using HackNyang.SCC.Native;
 using static HackNyang.SCC.Native.NativeMethods;
 
@@ -24,13 +22,13 @@ public sealed class TrayIcon : IDisposable
 
     public IntPtr Handle => _source.Handle;
 
-    public TrayIcon(BitmapSource image, string tip)
+    public TrayIcon(string tip)
     {
         _tip = tip;
         _source = new HwndSource(new HwndSourceParameters("HackNyang.SCC.Tray") { WindowStyle = 0, Width = 0, Height = 0 });
         _source.AddHook(WndProc);
         _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
-        _icon = CreateHIcon(image);
+        _icon = LoadSnapIcon();
         Add();
     }
 
@@ -90,26 +88,12 @@ public sealed class TrayIcon : IDisposable
         return IntPtr.Zero;
     }
 
-    /// <summary>BGRA 비트맵으로 HICON 을 만든다.</summary>
-    public static IntPtr CreateHIcon(BitmapSource src)
+    /// <summary>EXE 에 들어 있는 아이콘에서 작업 표시줄 배율에 딱 맞는 크기를 꺼낸다(확대·축소로 흐려지지 않는다).</summary>
+    private static IntPtr LoadSnapIcon()
     {
-        var bmp = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
-        int w = bmp.PixelWidth, h = bmp.PixelHeight, stride = w * 4;
-        var bits = new byte[stride * h];
-        bmp.CopyPixels(bits, stride, 0);
-        var ptr = Marshal.AllocHGlobal(bits.Length);
-        try
-        {
-            Marshal.Copy(bits, 0, ptr, bits.Length);
-            var color = CreateBitmap(w, h, 1, 32, ptr);
-            var mask = CreateBitmap(w, h, 1, 1, IntPtr.Zero);
-            var info = new ICONINFO { fIcon = true, hbmColor = color, hbmMask = mask };
-            var icon = CreateIconIndirect(ref info);
-            DeleteObject(color);
-            DeleteObject(mask);
-            return icon;
-        }
-        finally { Marshal.FreeHGlobal(ptr); }
+        int px = Math.Clamp(GetSystemMetrics(SM_CXSMICON), 16, 256);
+        if (Environment.ProcessPath is { } exe && PrivateExtractIcons(exe, 0, px, px, out var icon, out _, 1, 0) == 1 && icon != IntPtr.Zero) return icon;
+        return CreateIconOrCursor(Theme.SnapArt.Bitmap(px));
     }
 
     public void Dispose()

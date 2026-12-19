@@ -16,7 +16,8 @@ namespace HackNyang.SCC.Annotation;
 public static class Renderer
 {
     private static readonly Dictionary<string, SolidColorBrush> Brushes = new();
-    private static readonly Dictionary<(BitmapSource, RectD, double), BitmapSource> MosaicCache = new();
+    // 약한 표: 모자이크를 쓴 화면 원본이 캐시 때문에 메모리에 남지 않게 한다.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BitmapSource, Dictionary<(RectD, double), BitmapSource>> MosaicCache = new();
     private static readonly CultureInfo Ko = new("ko-KR");
 
     public static SolidColorBrush Brush(string hex, double opacity = 1)
@@ -78,8 +79,9 @@ public static class Renderer
     /// <summary>블록 평균 모자이크. 결과 픽셀은 원본과 다르지만 완전한 정보 제거를 보장하지 않는다.</summary>
     public static BitmapSource Mosaic(BitmapSource image, RectD r, double block)
     {
-        var key = (image, r, block);
-        if (MosaicCache.TryGetValue(key, out var cached)) return cached;
+        var key = (r, block);
+        var cache = MosaicCache.GetOrCreateValue(image);
+        if (cache.TryGetValue(key, out var cached)) return cached;
         int x0 = (int)Math.Floor(r.X), y0 = (int)Math.Floor(r.Y);
         int w = Math.Min(image.PixelWidth - x0, (int)Math.Ceiling(r.W)), h = Math.Min(image.PixelHeight - y0, (int)Math.Ceiling(r.H));
         w = Math.Max(1, w); h = Math.Max(1, h);
@@ -104,8 +106,8 @@ public static class Renderer
             }
         var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, buf, stride);
         bmp.Freeze();
-        if (MosaicCache.Count > 48) MosaicCache.Clear();
-        MosaicCache[key] = bmp;
+        if (cache.Count > 24) cache.Clear(); // 드래그 중 크기마다 쌓이지 않게
+        cache[key] = bmp;
         return bmp;
     }
 
@@ -288,44 +290,29 @@ public static class Renderer
     /// 출력용 합성 이미지. 가리기는 픽셀로 확정되고 자르기가 적용된다.
     /// maxVisibleAnnots 로 순차 재생 프레임을 만든다(가리기는 항상 첫 프레임부터 적용).
     /// </summary>
-    public static BitmapSource Flatten(BitmapSource image, SceneState state, bool applyCrop = true, int maxVisibleAnnots = int.MaxValue)
+    public static BitmapSource Flatten(BitmapSource image, SceneState state, bool applyCrop = true, int maxVisibleAnnots = int.MaxValue, RectD? region = null)
     {
-        int w = image.PixelWidth, h = image.PixelHeight;
+        var full = new Int32Rect(0, 0, image.PixelWidth, image.PixelHeight);
+        var part = region is { } rg ? PixelRect(rg, image) : applyCrop && state.Crop is { } crop ? PixelRect(crop, image) : full;
+        // 필요한 부분만 그린다. 4K 화면에서 작은 영역을 복사할 때 전체 버퍼를 만들지 않는다.
         var visual = new DrawingVisual();
-        using (var dc = visual.RenderOpen()) RenderScene(dc, image, state, maxVisibleAnnots);
-        var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
-        rtb.Render(visual);
-        rtb.Freeze();
-        BitmapSource result = rtb;
-        if (applyCrop && state.Crop is { } crop)
+        using (var dc = visual.RenderOpen())
         {
-            var c = Clip(crop, image);
-            var ir = new Int32Rect((int)Math.Round(c.X), (int)Math.Round(c.Y), Math.Max(1, (int)Math.Round(c.W)), Math.Max(1, (int)Math.Round(c.H)));
-            ir.Width = Math.Min(ir.Width, w - ir.X); ir.Height = Math.Min(ir.Height, h - ir.Y);
-            result = new CroppedBitmap(rtb, ir);
+            if (part.X != 0 || part.Y != 0) dc.PushTransform(new TranslateTransform(-part.X, -part.Y));
+            RenderScene(dc, image, state, maxVisibleAnnots);
         }
+        var rtb = new RenderTargetBitmap(part.Width, part.Height, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(visual);
         // 불투명 Bgra32 로 정규화(클립보드·PNG 호환).
-        var conv = new FormatConvertedBitmap(result, PixelFormats.Bgr32, null, 0);
-        var stride = conv.PixelWidth * 4;
-        var buf = new byte[stride * conv.PixelHeight];
-        conv.CopyPixels(buf, stride, 0);
-        for (int i = 3; i < buf.Length; i += 4) buf[i] = 255;
-        var final = BitmapSource.Create(conv.PixelWidth, conv.PixelHeight, 96, 96, PixelFormats.Bgra32, null, buf, stride);
-        final.Freeze();
-        return final;
+        return PixelTools.Copy(rtb);
     }
 
-    public static BitmapSource Crop(BitmapSource src, RectD r)
+    private static Int32Rect PixelRect(RectD r, BitmapSource image)
     {
-        var c = Clip(r, src);
-        var ir = new Int32Rect((int)Math.Floor(c.X), (int)Math.Floor(c.Y), Math.Max(1, (int)Math.Round(c.W)), Math.Max(1, (int)Math.Round(c.H)));
-        ir.Width = Math.Min(ir.Width, src.PixelWidth - ir.X); ir.Height = Math.Min(ir.Height, src.PixelHeight - ir.Y);
-        var cb = new CroppedBitmap(src, ir);
-        var stride = ir.Width * 4;
-        var buf = new byte[stride * ir.Height];
-        new FormatConvertedBitmap(cb, PixelFormats.Bgra32, null, 0).CopyPixels(buf, stride, 0);
-        var bmp = BitmapSource.Create(ir.Width, ir.Height, 96, 96, PixelFormats.Bgra32, null, buf, stride);
-        bmp.Freeze();
-        return bmp;
+        var c = Clip(r, image);
+        int x = Math.Clamp((int)Math.Round(c.X), 0, image.PixelWidth - 1), y = Math.Clamp((int)Math.Round(c.Y), 0, image.PixelHeight - 1);
+        return new Int32Rect(x, y, Math.Clamp((int)Math.Round(c.W), 1, image.PixelWidth - x), Math.Clamp((int)Math.Round(c.H), 1, image.PixelHeight - y));
     }
+
+    public static BitmapSource Crop(BitmapSource src, RectD r) => PixelTools.Copy(src, PixelRect(r, src));
 }

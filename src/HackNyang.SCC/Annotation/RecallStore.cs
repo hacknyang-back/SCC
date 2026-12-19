@@ -8,7 +8,7 @@ namespace HackNyang.SCC.Annotation;
 
 /// <summary>
 /// 메모리 임시 기록(Recall). 첫 판서가 생긴 장면과 사용자가 보관한 장면만 담는다.
-/// 장수 상한과 메모리 상한을 함께 적용하고 오래된 장면부터 정리한다. 디스크에 쓰지 않는다.
+/// 보고 있지 않은 장면은 무손실로 압축해 둔다. 장수 상한과 메모리 상한을 함께 적용하고 오래된 장면부터 정리한다. 디스크에 쓰지 않는다.
 /// </summary>
 public sealed class RecallStore
 {
@@ -24,12 +24,10 @@ public sealed class RecallStore
     public Scene CreateScene(CaptureResult cap)
     {
         var hash = Scene.HashPixels(cap.Image);
-        BitmapSource image = cap.Image;
         var twin = _scenes.FirstOrDefault(s => s.ImageHash == hash && Scene.SamePixels(s.Image, cap.Image));
-        if (twin != null) image = twin.Image;
         return new Scene
         {
-            Image = image, ImageHash = hash, CapturedAt = cap.CapturedAt, Source = cap.Source,
+            Pixels = twin?.Pixels ?? new SceneImage(cap.Image), ImageHash = hash, CapturedAt = cap.CapturedAt, Source = cap.Source,
             ScreenRect = cap.ScreenRect, LooksBlack = cap.LooksBlack,
         };
     }
@@ -57,7 +55,7 @@ public sealed class RecallStore
         Changed?.Invoke();
     }
 
-    public long UniqueBytes() => _scenes.Select(s => s.Image).Distinct().Sum(i => (long)i.PixelWidth * i.PixelHeight * 4);
+    public long UniqueBytes() => _scenes.Select(s => s.Pixels).Distinct().Sum(p => p.Bytes);
 
     public void Trim(Scene? protect)
     {

@@ -38,6 +38,21 @@ internal static class Img
         return bmp;
     }
 
+    /// <summary>픽셀마다 값이 다른 그림(무손실 확인용).</summary>
+    public static BitmapSource Gradient(int w, int h)
+    {
+        var px = new byte[w * h * 4];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = (y * w + x) * 4;
+                px[i] = (byte)(x / 3); px[i + 1] = (byte)(y / 2); px[i + 2] = (byte)((x + y) / 5); px[i + 3] = 255;
+            }
+        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, px, w * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
     public static Color At(BitmapSource bmp, int x, int y)
     {
         var conv = bmp.Format == PixelFormats.Bgra32 ? bmp : new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0);

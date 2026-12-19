@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 
 namespace HackNyang.SCC.Theme;
@@ -98,53 +97,5 @@ public static class Icons
         });
         var vb = new Viewbox { Width = size, Height = size, Child = new Canvas { Width = 24, Height = 24, Children = { path } } };
         return vb;
-    }
-
-    /// <summary>Snap(스냅) 마스코트 — 셔터 렌즈 눈을 가진 캡처냥(SCC 전용 독립 그림).</summary>
-    public static DrawingImage Mascot()
-    {
-        var coral = new SolidColorBrush(Color.FromRgb(0xFF, 0x74, 0x48));
-        var deep = new SolidColorBrush(Color.FromRgb(0xD9, 0x4F, 0x27));
-        var ink = new SolidColorBrush(Color.FromRgb(0x1B, 0x1D, 0x23));
-        var white = Brushes.White;
-        var cream = new SolidColorBrush(Color.FromRgb(0xFF, 0xE9, 0xDF));
-        var g = new DrawingGroup();
-        // 머리와 귀
-        g.Children.Add(new GeometryDrawing(coral, null, System.Windows.Media.Geometry.Parse(
-            "M13 27 L10 6.5 Q10 4.5 12 5.5 L26 15 Q32 13.6 38 15 L52 5.5 Q54 4.5 54 6.5 L51 27 Q57 34 55.5 43 Q52.5 58 32 58.5 Q11.5 58 8.5 43 Q7 34 13 27 Z")));
-        g.Children.Add(new GeometryDrawing(deep, null, System.Windows.Media.Geometry.Parse("M15.5 21 L14 11 L22 16.6 Z M48.5 21 L50 11 L42 16.6 Z")));
-        // 볼·주둥이
-        g.Children.Add(new GeometryDrawing(cream, null, System.Windows.Media.Geometry.Parse("M20 46 Q20 39 32 39 Q44 39 44 46 Q44 53 32 53 Q20 53 20 46 Z")));
-        // 셔터 렌즈 눈(왼쪽) + 윙크 대신 동그란 눈(오른쪽)
-        g.Children.Add(new GeometryDrawing(ink, null, new EllipseGeometry(new Point(23, 33), 6.2, 6.2)));
-        g.Children.Add(new GeometryDrawing(null, new Pen(white, 1.6), new EllipseGeometry(new Point(23, 33), 3.6, 3.6)));
-        g.Children.Add(new GeometryDrawing(white, null, new EllipseGeometry(new Point(21.2, 31.2), 1.3, 1.3)));
-        g.Children.Add(new GeometryDrawing(ink, null, new EllipseGeometry(new Point(41, 33), 4.2, 5)));
-        g.Children.Add(new GeometryDrawing(white, null, new EllipseGeometry(new Point(39.8, 31.4), 1.3, 1.3)));
-        // 코와 입
-        g.Children.Add(new GeometryDrawing(deep, null, System.Windows.Media.Geometry.Parse("M29.6 42 L34.4 42 L32 44.8 Z")));
-        g.Children.Add(new GeometryDrawing(null, new Pen(ink, 1.4) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round },
-            System.Windows.Media.Geometry.Parse("M32 44.8 Q32 47.6 29 47.6 M32 44.8 Q32 47.6 35 47.6")));
-        // 플래시 반짝임
-        g.Children.Add(new GeometryDrawing(new SolidColorBrush(Color.FromRgb(0xFF, 0xD4, 0x3B)), null,
-            System.Windows.Media.Geometry.Parse("M57 3 L58.3 7 L62.3 8.3 L58.3 9.6 L57 13.6 L55.7 9.6 L51.7 8.3 L55.7 7 Z")));
-        g.Freeze();
-        var img = new DrawingImage(g);
-        img.Freeze();
-        return img;
-    }
-
-    /// <summary>트레이용 래스터(정사각, 투명 배경).</summary>
-    public static BitmapSource MascotBitmap(int px)
-    {
-        var dv = new DrawingVisual();
-        using (var dc = dv.RenderOpen())
-        {
-            dc.DrawImage(Mascot(), new Rect(0, 0, px, px));
-        }
-        var rtb = new RenderTargetBitmap(px, px, 96, 96, PixelFormats.Pbgra32);
-        rtb.Render(dv);
-        rtb.Freeze();
-        return rtb;
     }
 }

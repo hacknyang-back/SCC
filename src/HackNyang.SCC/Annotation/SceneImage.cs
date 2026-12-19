@@ -1,0 +1,169 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace HackNyang.SCC.Annotation;
+
+/// <summary>
+/// 장면의 원본 픽셀. 화면에 떠 있는 동안만 풀린 비트맵(4K 한 장 33MB)을 쥐고,
+/// 떠난 뒤에는 무손실 PNG 바이트나 프로젝트 파일만 남긴다. 다시 열면 같은 픽셀로 되살린다.
+/// </summary>
+public sealed class SceneImage
+{
+    private const int ThumbWidth = 336;
+    private readonly object _gate = new();
+    private BitmapSource? _raw;
+    private WeakReference<BitmapSource>? _recent;
+    private byte[]? _packed;
+    private string? _file;
+    private BitmapSource? _thumb;
+
+    public int Width { get; }
+    public int Height { get; }
+
+    public SceneImage(BitmapSource image)
+    {
+        _raw = image; Width = image.PixelWidth; Height = image.PixelHeight;
+    }
+
+    private SceneImage(string file, int w, int h) { _file = file; Width = w; Height = h; }
+
+    /// <summary>파일의 크기만 읽고 픽셀은 필요할 때 푼다.</summary>
+    public static SceneImage FromFile(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var frame = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+        return new SceneImage(path, frame.PixelWidth, frame.PixelHeight);
+    }
+
+    /// <summary>지금 메모리에 쥐고 있는 크기.</summary>
+    public long Bytes
+    {
+        get { lock (_gate) return (_raw != null ? (long)Width * Height * 4 : 0) + (_packed?.LongLength ?? 0); }
+    }
+
+    public bool IsSettled { get { lock (_gate) return _raw == null; } }
+
+    /// <summary>원본 비트맵. 오래 쓰는 쪽(판서 창)은 돌려받은 참조를 직접 쥐고 있어야 한다.</summary>
+    public BitmapSource Get()
+    {
+        lock (_gate)
+        {
+            if (_raw != null) return _raw;
+            if (_recent != null && _recent.TryGetTarget(out var alive)) return alive;
+            BitmapSource image;
+            if (_packed != null)
+            {
+                using var ms = new MemoryStream(_packed, false);
+                image = PixelTools.Decode(ms);
+            }
+            else
+            {
+                try
+                {
+                    using var fs = new FileStream(_file!, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    image = PixelTools.Decode(fs);
+                }
+                catch (Exception ex) { throw new IOException($"장면 원본을 읽지 못했습니다: {_file}", ex); }
+            }
+            _recent = new WeakReference<BitmapSource>(image);
+            return image;
+        }
+    }
+
+    /// <summary>같은 픽셀이 파일로 저장되었다. 이후에는 파일에서 되살릴 수 있다.</summary>
+    public void AttachFile(string path) { lock (_gate) _file = path; }
+
+    /// <summary>풀린 비트맵을 내려놓는다. 파일이 없으면 먼저 압축한다(시간이 걸리므로 작업 스레드에서 부른다).</summary>
+    public void Settle()
+    {
+        BitmapSource? raw; bool needPack;
+        lock (_gate)
+        {
+            raw = _raw;
+            needPack = _packed == null && (_file == null || !File.Exists(_file));
+        }
+        if (raw == null) return;
+        _ = Thumbnail();
+        var packed = needPack ? PixelTools.EncodePng(raw) : null;
+        lock (_gate)
+        {
+            _packed ??= packed;
+            _recent = new WeakReference<BitmapSource>(raw);
+            _raw = null;
+        }
+    }
+
+    /// <summary>목록용 작은 그림(판서 없음).</summary>
+    public BitmapSource Thumbnail()
+    {
+        lock (_gate) if (_thumb != null) return _thumb;
+        var src = Get();
+        double k = Math.Min(1, ThumbWidth / (double)Width);
+        BitmapSource t = k >= 1 ? src : PixelTools.Copy(new TransformedBitmap(src, new ScaleTransform(k, k)));
+        lock (_gate) return _thumb ??= t;
+    }
+}
+
+/// <summary>관리 힙에 큰 배열을 만들지 않고 비트맵을 옮긴다.</summary>
+public static class PixelTools
+{
+    /// <summary>불투명 Bgra32, 96 DPI 사본.</summary>
+    public static unsafe BitmapSource Copy(BitmapSource src, Int32Rect? part = null)
+    {
+        if (src.Format != PixelFormats.Bgr32 && src.Format != PixelFormats.Bgra32) src = new FormatConvertedBitmap(src, PixelFormats.Bgr32, null, 0);
+        var r = part ?? new Int32Rect(0, 0, src.PixelWidth, src.PixelHeight);
+        int stride = r.Width * 4;
+        nuint size = (nuint)((long)stride * r.Height);
+        var mem = NativeMemory.Alloc(size);
+        try
+        {
+            src.CopyPixels(r, (IntPtr)mem, checked((int)size), stride);
+            return FromMemory((IntPtr)mem, r.Width, r.Height);
+        }
+        finally { NativeMemory.Free(mem); }
+    }
+
+    /// <summary>32비트 픽셀 메모리로 불투명 비트맵을 만든다(알파를 제자리에서 255 로 맞춘다).</summary>
+    public static unsafe BitmapSource FromMemory(IntPtr bits, int w, int h)
+    {
+        var px = new Span<uint>((void*)bits, checked(w * h));
+        var vec = MemoryMarshal.Cast<uint, System.Numerics.Vector<uint>>(px);
+        var alpha = new System.Numerics.Vector<uint>(0xFF000000);
+        for (int i = 0; i < vec.Length; i++) vec[i] |= alpha;
+        for (int i = vec.Length * System.Numerics.Vector<uint>.Count; i < px.Length; i++) px[i] |= 0xFF000000;
+        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, bits, checked(w * h * 4), w * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    public static BitmapSource Decode(Stream s) =>
+        Copy(BitmapDecoder.Create(s, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.None).Frames[0]);
+
+    public static byte[] EncodePng(BitmapSource bmp)
+    {
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(new FormatConvertedBitmap(bmp, PixelFormats.Bgr24, null, 0)));
+        using var ms = new MemoryStream();
+        enc.Save(ms);
+        return ms.ToArray();
+    }
+
+    /// <summary>WPF 이미지 작업을 낮은 우선순위의 일회용 스레드에서 실행한다.</summary>
+    public static void RunInBackground(Action work)
+    {
+        var t = new Thread(() =>
+        {
+            try { work(); }
+            catch (Exception ex) { Core.Log.Error("백그라운드 정리 실패", ex); }
+            finally { Dispatcher.FromThread(Thread.CurrentThread)?.InvokeShutdown(); }
+        }) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "SCC.Settle" };
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+    }
+}

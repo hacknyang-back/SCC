@@ -134,6 +134,37 @@ internal static class NativeMethods
     public struct ICONINFO { public bool fIcon; public int xHotspot, yHotspot; public IntPtr hbmMask, hbmColor; }
     [DllImport("user32.dll")] public static extern IntPtr CreateIconIndirect(ref ICONINFO info);
     [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr hIcon);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint PrivateExtractIcons(string file, int index, int cx, int cy, out IntPtr icon, out uint id, uint count, uint flags);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+    public const int SM_CXSMICON = 49;
+    [DllImport("gdi32.dll")] public static extern bool GdiFlush();
+    [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
+
+    /// <summary>비트맵으로 HICON(hotspot 없음) 또는 HCURSOR 를 만든다. 실패하면 0.</summary>
+    public static IntPtr CreateIconOrCursor(System.Windows.Media.Imaging.BitmapSource src, int? hotspot = null)
+    {
+        var bmp = new System.Windows.Media.Imaging.FormatConvertedBitmap(src, System.Windows.Media.PixelFormats.Bgra32, null, 0);
+        int w = bmp.PixelWidth, h = bmp.PixelHeight, stride = w * 4;
+        var bits = new byte[stride * h];
+        bmp.CopyPixels(bits, stride, 0);
+        var pin = GCHandle.Alloc(bits, GCHandleType.Pinned);
+        try
+        {
+            var color = CreateBitmap(w, h, 1, 32, pin.AddrOfPinnedObject());
+            var mask = CreateBitmap(w, h, 1, 1, IntPtr.Zero);
+            var info = new ICONINFO { fIcon = hotspot == null, xHotspot = hotspot ?? 0, yHotspot = hotspot ?? 0, hbmColor = color, hbmMask = mask };
+            var icon = CreateIconIndirect(ref info);
+            DeleteObject(color);
+            DeleteObject(mask);
+            return icon;
+        }
+        finally { pin.Free(); }
+    }
+
+    /// <summary>쉬는 동안 쓰지 않는 물리 메모리를 Windows 에 돌려준다(다시 쓰면 필요한 만큼만 돌아온다).</summary>
+    public static void TrimWorkingSet() => SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
 
     public static (int X, int Y) CursorPos()
     {

@@ -14,6 +14,7 @@ public readonly record struct HotkeyGesture(ModifierKeys Modifiers, Key Key)
         ["Esc"] = Key.Escape, ["Del"] = Key.Delete, ["Ins"] = Key.Insert, ["Enter"] = Key.Return,
         ["PgUp"] = Key.PageUp, ["PgDn"] = Key.PageDown, ["Plus"] = Key.OemPlus, ["Minus"] = Key.OemMinus,
         ["PrintScreen"] = Key.Snapshot, ["PrtSc"] = Key.Snapshot,
+        ["["] = Key.OemOpenBrackets, ["]"] = Key.OemCloseBrackets,
     };
 
     private static readonly Dictionary<Key, string> Display = new()
@@ -21,6 +22,7 @@ public readonly record struct HotkeyGesture(ModifierKeys Modifiers, Key Key)
         [Key.Escape] = "Escape", [Key.Return] = "Enter", [Key.Snapshot] = "PrintScreen",
         [Key.OemPlus] = "Plus", [Key.OemMinus] = "Minus", [Key.Prior] = "PageUp", [Key.Next] = "PageDown",
         [Key.Back] = "Backspace", [Key.Oem3] = "`",
+        [Key.OemOpenBrackets] = "[", [Key.OemCloseBrackets] = "]",
     };
 
     public static bool TryParse(string? text, out HotkeyGesture gesture)
