@@ -136,7 +136,7 @@ public sealed class ToolbarSettings
 {
     public double IconDip { get; set; } = 24;
     public double HitTargetDip { get; set; } = 38;
-    public double Opacity { get; set; } = 0.94;
+    public double Opacity { get; set; } = 1.0;
     public bool Pinned { get; set; }
     /// <summary>horizontal | vertical</summary>
     public string Layout { get; set; } = "horizontal";

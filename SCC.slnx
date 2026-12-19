@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/HackNyang.SCC/HackNyang.SCC.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/HackNyang.SCC.Tests/HackNyang.SCC.Tests.csproj" />
+  </Folder>
+</Solution>

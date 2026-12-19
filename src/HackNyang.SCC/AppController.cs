@@ -419,7 +419,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     // ───────────────────────── 첫 실행 ─────────────────────────
 
-    private void ShowWelcome()
+    public void ShowWelcome()
     {
         var w = new WelcomeWindow(this);
         w.ShowDialog();

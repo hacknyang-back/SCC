@@ -1,0 +1,66 @@
+using System.Runtime.ExceptionServices;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace HackNyang.SCC.Tests;
+
+/// <summary>WPF 렌더링은 STA 스레드가 필요하다.</summary>
+internal static class Sta
+{
+    public static void Run(Action action)
+    {
+        ExceptionDispatchInfo? error = null;
+        var t = new Thread(() => { try { action(); } catch (Exception ex) { error = ExceptionDispatchInfo.Capture(ex); } });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        error?.Throw();
+    }
+}
+
+internal static class Img
+{
+    /// <summary>단색 Bgra32 96 DPI 이미지. 지정 영역에 "비밀" 색을 칠할 수 있다.</summary>
+    public static BitmapSource Solid(int w, int h, Color fill, Int32Rect? secret = null, Color? secretColor = null)
+    {
+        var px = new byte[w * h * 4];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                var c = fill;
+                if (secret is { } r && x >= r.X && x < r.X + r.Width && y >= r.Y && y < r.Y + r.Height) c = secretColor ?? Colors.Magenta;
+                int i = (y * w + x) * 4;
+                px[i] = c.B; px[i + 1] = c.G; px[i + 2] = c.R; px[i + 3] = 255;
+            }
+        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, px, w * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    public static Color At(BitmapSource bmp, int x, int y)
+    {
+        var conv = bmp.Format == PixelFormats.Bgra32 ? bmp : new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0);
+        var px = new byte[4];
+        conv.CopyPixels(new Int32Rect(x, y, 1, 1), px, 4, 0);
+        return Color.FromArgb(px[3], px[2], px[1], px[0]);
+    }
+
+    public static bool ContainsColor(BitmapSource bmp, Color c, int tol = 0)
+    {
+        var conv = bmp.Format == PixelFormats.Bgra32 ? bmp : new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0);
+        int w = conv.PixelWidth, h = conv.PixelHeight;
+        var px = new byte[w * h * 4];
+        conv.CopyPixels(px, w * 4, 0);
+        for (int i = 0; i < px.Length; i += 4)
+            if (Math.Abs(px[i] - c.B) <= tol && Math.Abs(px[i + 1] - c.G) <= tol && Math.Abs(px[i + 2] - c.R) <= tol) return true;
+        return false;
+    }
+}
+
+internal sealed class TempDir : IDisposable
+{
+    public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "scc-test-" + Guid.NewGuid().ToString("N")[..8]);
+    public TempDir() => Directory.CreateDirectory(Path);
+    public void Dispose() { try { Directory.Delete(Path, true); } catch { } }
+}

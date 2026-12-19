@@ -815,9 +815,9 @@ public sealed class FreezeWindow : Window
 
         if (Is("exit", key, mods))
         {
+            // Esc 한 번이면 원래 화면. 도구 모음이나 최근 장면 띠가 열려 있어도 바로 끝낸다.
+            // 그리던 도형만은 먼저 취소한다(실수로 시작한 획을 버리는 용도).
             if (_dragging) CancelDrag();
-            else if (_recallStrip != null) HideRecallStrip();
-            else if (_toolbar != null && _toolbar.Visibility == Visibility.Visible && !S.Toolbar.Pinned) HideToolbar();
             else Finish();
             e.Handled = true; return;
         }
@@ -1113,6 +1113,16 @@ public sealed class FreezeWindow : Window
             b.Click += (_, _) => { run(); if (!S.Toolbar.Pinned && action is not ("undo" or "redo" or "previous" or "next")) HideToolbar(); };
             return b;
         }
+        Button LabeledAct(string iconKey, string text, string label, string? action, Action run)
+        {
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(9, 0, 12, 0) };
+            sp.Children.Add(Icons.Make(iconKey, icon * 0.85));
+            sp.Children.Add(new TextBlock { Text = text, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, FontSize = 13.5 });
+            var b = new Button { Height = hit, Style = (Style)FindResource("Tb.Action"), Content = sp, Margin = new Thickness(0, 0, 2, 0) };
+            b.ToolTip = Tip(label, action);
+            b.Click += (_, _) => { run(); if (!S.Toolbar.Pinned) HideToolbar(); };
+            return b;
+        }
         ToggleButton Flag(string iconKey, string label, bool value, Action<bool> set)
         {
             var t = new ToggleButton { Width = hit, Height = hit, Style = (Style)FindResource("Tb.Toggle"), Content = Icons.Make(iconKey, icon), IsChecked = value };
@@ -1121,7 +1131,8 @@ public sealed class FreezeWindow : Window
             return t;
         }
 
-        WrapPanel Group() => new() { Orientation = horizontal ? Orientation.Horizontal : Orientation.Vertical };
+        // 줄(세로 배치에서는 열)마다 구성을 고정한다. 자동 줄바꿈에 맡기면 색이 두 줄로 갈라지고 버튼이 흩어진다.
+        StackPanel Group() => new() { Orientation = horizontal ? Orientation.Horizontal : Orientation.Vertical };
 
         var gTools = Group();
         gTools.Children.Add(Tool(ToolKind.Select, "select", "select"));
@@ -1142,9 +1153,19 @@ public sealed class FreezeWindow : Window
         gMask.Children.Add(Tool(ToolKind.FocusLine, "focusline", "focusline"));
         gMask.Children.Add(Tool(ToolKind.Crop, "crop", "crop"));
         gMask.Children.Add(Tool(ToolKind.RegionCopy, "regionCopy", "regionCopy"));
-        gMask.Children.Add(Divider(horizontal, hit));
-        var colors = S.Toolbar.Palette.Take(6).Concat(S.Toolbar.RecentColors.Where(c => !S.Toolbar.Palette.Contains(c)).Take(3)).ToList();
-        for (int i = 0; i < colors.Count; i++) gMask.Children.Add(Swatch(colors[i], hit, i < 6 ? $"색상 {i + 1}" : "최근 색상", i < 6 ? $"color{i + 1}" : null));
+
+        var gColor = Group();
+        var colors = S.Toolbar.Palette.Take(6).Concat(S.Toolbar.RecentColors.Where(c => !S.Toolbar.Palette.Contains(c, StringComparer.OrdinalIgnoreCase)).Take(2)).ToList();
+        for (int i = 0; i < colors.Count; i++)
+        {
+            if (i == 6) gColor.Children.Add(Divider(horizontal, hit));
+            gColor.Children.Add(Swatch(colors[i], hit, i < 6 ? $"색상 {i + 1}" : "최근 색상", i < 6 ? $"color{i + 1}" : null));
+        }
+        gColor.Children.Add(Act("plus", "다른 색 고르기", null, () =>
+        {
+            var picked = HackNyang.SCC.UI.ColorPicker.Pick(this, _color, S.Toolbar.Palette);
+            if (picked != null) { SetColor(picked); ShowToast("색상 " + picked, 1); }
+        }));
 
         var gStyle = Group();
         foreach (var (f, label) in new[] { (0.66, "가늘게"), (1.0, "보통"), (1.8, "굵게") })
@@ -1170,34 +1191,52 @@ public sealed class FreezeWindow : Window
         });
         gStyle.Children.Add(_btnOutline);
         gStyle.Children.Add(_btnAssist);
-        gStyle.Children.Add(Divider(horizontal, hit));
-        gStyle.Children.Add(_btnUndo = Act("undo", "실행 취소", "undo", Undo));
-        gStyle.Children.Add(_btnRedo = Act("redo", "다시 실행", "redo", Redo));
-        gStyle.Children.Add(Act("numberReset", "번호 초기화", "numberReset", ResetNumbers));
-        gStyle.Children.Add(Act("clear", "판서 전체 지우기", "clearAll", ClearAll));
 
+        // 가리기·시선 유도 줄 끝에 편집 동작
+        gMask.Children.Add(Divider(horizontal, hit));
+        gMask.Children.Add(_btnUndo = Act("undo", "실행 취소", "undo", Undo));
+        gMask.Children.Add(_btnRedo = Act("redo", "다시 실행", "redo", Redo));
+        gMask.Children.Add(Act("numberReset", "번호 초기화", "numberReset", ResetNumbers));
+        gMask.Children.Add(Act("clear", "판서 전체 지우기", "clearAll", ClearAll));
+
+        // 두께·보정 줄 끝에 장면 이동
+        gStyle.Children.Add(Divider(horizontal, hit));
+        gStyle.Children.Add(_btnPrev = Act("prev", "이전 장면", "previous", () => Navigate(-1)));
+        gStyle.Children.Add(Act("recall", "최근 장면 목록 · 비교", "recallStrip", () => { if (_recallStrip != null) HideRecallStrip(); else ShowRecallStrip(); }));
+        gStyle.Children.Add(_btnNext = Act("next", "다음 장면", "next", () => Navigate(+1)));
+        _btnKeep = Flag("bookmark", "이 장면 보관", _scene.Kept, _ => ToggleKeep());
+        _btnKeep.ToolTip = Tip("이 장면 보관(최근 장면에서 지워지지 않음)", "keep");
+        gStyle.Children.Add(_btnKeep);
+        gStyle.Children.Add(Act("zoomReset", "원래 배율", "zoomReset", () => { ResetView(); ShowZoom(); }));
+
+        // 마지막 줄: 결과 내보내기와 창 동작
         var gScene = Group();
-        gScene.Children.Add(_btnPrev = Act("prev", "이전 장면", "previous", () => Navigate(-1)));
-        gScene.Children.Add(Act("recall", "최근 장면 목록 · 비교", "recallStrip", () => { if (_recallStrip != null) HideRecallStrip(); else ShowRecallStrip(); }));
-        gScene.Children.Add(_btnNext = Act("next", "다음 장면", "next", () => Navigate(+1)));
-        _btnKeep = Flag("keep", "이 장면 보관", _scene.Kept, _ => ToggleKeep());
-        _btnKeep.ToolTip = Tip("이 장면 보관", "keep");
-        gScene.Children.Add(_btnKeep);
-        gScene.Children.Add(Act("zoomReset", "원래 배율", "zoomReset", () => { ResetView(); ShowZoom(); }));
-        gScene.Children.Add(Divider(horizontal, hit));
-        gScene.Children.Add(Act("copy", "판서 포함 복사", "copy", CopyScene));
-        gScene.Children.Add(Act("save", "PNG 빠른 저장", "save", () => SaveScene(false)));
+        if (horizontal)
+        {
+            gScene.Children.Add(LabeledAct("copy", "복사", "판서 포함 복사", "copy", CopyScene));
+            gScene.Children.Add(LabeledAct("save", "저장", "PNG 빠른 저장", "save", () => SaveScene(false)));
+        }
+        else
+        {
+            gScene.Children.Add(Act("copy", "판서 포함 복사", "copy", CopyScene));
+            gScene.Children.Add(Act("save", "PNG 빠른 저장", "save", () => SaveScene(false)));
+        }
         gScene.Children.Add(Act("camera", "원본(판서 없음) 별도 저장", null, () => SaveScene(true)));
         gScene.Children.Add(Act("settings", "설정", null, () => { Finish(); _host.OpenSettings(); }));
-        _btnPin = Flag("keep", "도구 모음 고정", S.Toolbar.Pinned, v => { S.Toolbar.Pinned = v; _host.Store.Save(); ShowToast(v ? "도구 모음 고정" : "선택하면 숨김", 1); });
-        _btnPin.Content = Icons.Make("grip", icon);
-        gScene.Children.Add(_btnPin);
-        gScene.Children.Add(Act("close", "판서 종료 · 원래 화면으로", "exit", Finish));
+        _btnPin = Flag("keep", "도구 모음 고정(선택해도 숨기지 않음)", S.Toolbar.Pinned, v => { S.Toolbar.Pinned = v; _host.Store.Save(); ShowToast(v ? "도구 모음 고정" : "도구를 고르면 도구 모음을 숨깁니다", 1.2); });
+        var close = Act("close", "판서 종료 · 원래 화면으로", "exit", Finish);
+        var tail = new StackPanel { Orientation = gScene.Orientation };
+        tail.Children.Add(_btnPin);
+        tail.Children.Add(close);
+        var footer = new DockPanel { LastChildFill = false };
+        DockPanel.SetDock(tail, horizontal ? Dock.Right : Dock.Bottom);
+        DockPanel.SetDock(gScene, horizontal ? Dock.Left : Dock.Top);
+        footer.Children.Add(gScene);
+        footer.Children.Add(tail);
 
         var stack = new StackPanel { Orientation = horizontal ? Orientation.Vertical : Orientation.Horizontal };
-        foreach (var g in new[] { gTools, gMask, gStyle, gScene })
+        foreach (var g in new FrameworkElement[] { gTools, gMask, gColor, gStyle, footer })
         {
-            if (horizontal) g.MaxWidth = hit * 10 + 1; else g.MaxHeight = hit * 10 + 1;
             if (stack.Children.Count > 0) stack.Children.Add(new Border
             {
                 Background = (Brush)FindResource("Tb.Divider"),
@@ -1212,7 +1251,7 @@ public sealed class FreezeWindow : Window
         _toolbar.Visibility = Visibility.Collapsed;
         // 빈 곳 드래그로 이동
         Point? grab = null;
-        _toolbar.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource is Border or StackPanel or WrapPanel) { grab = e.GetPosition(_toolbar); _toolbar.CaptureMouse(); e.Handled = true; } };
+        _toolbar.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource is Border or Panel) { grab = e.GetPosition(_toolbar); _toolbar.CaptureMouse(); e.Handled = true; } };
         _toolbar.MouseMove += (_, e) =>
         {
             if (grab is not { } g || e.LeftButton != MouseButtonState.Pressed) return;
