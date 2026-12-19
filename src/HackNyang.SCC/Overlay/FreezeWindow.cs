@@ -1,0 +1,1480 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using HackNyang.SCC.Annotation;
+using HackNyang.SCC.Capture;
+using HackNyang.SCC.Core;
+using HackNyang.SCC.Native;
+using HackNyang.SCC.Theme;
+
+namespace HackNyang.SCC.Overlay;
+
+public enum FreezeMode { Annotate, Region, Window }
+
+/// <summary>
+/// 정지 화면 판서 창. 캡처한 화면 사본을 같은 자리에 표시하고 그 위에 바로 그린다.
+/// Esc 로 닫으면 호출 전 앱으로 포커스를 돌려준다. 캡처 결과물에는 이 창의 UI 가 들어가지 않는다
+/// (출력은 Renderer.Flatten 으로 따로 그린다).
+/// </summary>
+public sealed class FreezeWindow : Window
+{
+    private readonly IAppHost _host;
+    private readonly MonitorInfo _monitor;
+    private readonly IntPtr _returnTo;
+    private FreezeMode _mode;
+    private Scene _scene;
+    private readonly List<WindowEnumerator.WindowItem> _windows;
+
+    private readonly Grid _root = new() { Background = Brushes.Black, ClipToBounds = true };
+    private readonly Canvas _sceneCanvas = new() { ClipToBounds = true };
+    private readonly SceneView _sceneView = new();
+    private readonly OverlayView _overlay = new();
+    private readonly Canvas _ui = new();
+    private Border? _toolbar;
+    private Border? _recallStrip;
+    private Border? _regionBar;
+    private readonly Border _toast;
+    private readonly TextBlock _toastText;
+    private Border? _banner;
+    private TextBox? _textBox;
+    private TextAnnot? _editingText;
+
+    private ViewTransform _view;
+    private double _dpi = 1.0;
+    private double _zoom = 1.0;
+    private ViewTransform _fitView;
+
+    private ToolKind _tool = ToolKind.Pen;
+    private string _color;
+    private double _widthFactor = 1.0;
+    private readonly Dictionary<ToolKind, ToggleButton> _toolButtons = new();
+
+    // 진행 중 상태
+    private Annot? _preview;
+    private Pt _dragStartImg;
+    private Point _dragStartScreen;
+    private bool _dragging;
+    private bool _panning;
+    private Point _panStart;
+    private ViewTransform _panStartView;
+    private bool _spaceDown;
+    private Annot? _selected;
+    private bool _moveRecorded;
+    private Pt _lastMoveImg;
+    private bool _eraseRecorded;
+    private Point _mouse;
+    private RectD? _regionSel;
+    private WindowEnumerator.WindowItem? _hoverWindow;
+    private bool _closing;
+    private DispatcherTimer? _toastTimer;
+    private readonly HashSet<Scene> _compareSel = new();
+
+    public Scene CurrentScene => _scene;
+    public event Action<FreezeWindow>? Finished;
+
+    private AppSettings S => _host.Settings;
+
+    public FreezeWindow(IAppHost host, MonitorInfo monitor, Scene scene, FreezeMode mode, IntPtr returnTo,
+        List<WindowEnumerator.WindowItem>? windows = null)
+    {
+        _host = host; _monitor = monitor; _scene = scene; _mode = mode; _returnTo = returnTo;
+        _windows = windows ?? new List<WindowEnumerator.WindowItem>();
+        _color = S.Pen.Color;
+
+        Title = "HackNyang SCC";
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        ShowInTaskbar = false;
+        Topmost = true;
+        Background = Brushes.Black;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Left = monitor.Bounds.X / monitor.DpiScale; Top = monitor.Bounds.Y / monitor.DpiScale;
+        Width = monitor.Bounds.Width / monitor.DpiScale; Height = monitor.Bounds.Height / monitor.DpiScale;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
+        FontFamily = (FontFamily)Application.Current.FindResource("Scc.Font");
+
+        _sceneCanvas.Children.Add(_sceneView);
+        _root.Children.Add(_sceneCanvas);
+        _root.Children.Add(_overlay);
+        _root.Children.Add(_ui);
+        Content = _root;
+
+        _overlay.Draw = DrawOverlay;
+        _sceneView.Skip = a => a == _editingText;
+        _sceneView.Scene = _scene;
+
+        _toastText = new TextBlock { Foreground = Brushes.White, FontSize = 14, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.NoWrap };
+        _toast = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(0xEE, 0x1B, 0x1D, 0x23)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x33, 255, 255, 255)), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(18), Padding = new Thickness(18, 9, 18, 9), Child = _toastText,
+            Opacity = 0, IsHitTestVisible = false,
+        };
+        _ui.Children.Add(_toast);
+
+        _overlay.MouseDown += OnMouseDown;
+        _overlay.MouseMove += OnMouseMove;
+        _overlay.MouseUp += OnMouseUp;
+        _overlay.MouseWheel += OnWheel;
+        _overlay.MouseLeave += (_, _) => { _mouse = new Point(-100, -100); _overlay.InvalidateVisual(); };
+        PreviewKeyDown += OnKeyDown;
+        PreviewKeyUp += OnKeyUp;
+        SourceInitialized += OnSourceInitialized;
+        Loaded += OnLoaded;
+        Deactivated += (_, _) => { _spaceDown = false; };
+        DpiChanged += (_, e) => { _dpi = e.NewDpi.DpiScaleX; PlaceOnMonitor(); ResetView(); };
+        SizeChanged += (_, _) => { if (IsLoaded) { ResetView(); } };
+    }
+
+    // ───────────────────────── 창 배치·포커스 ─────────────────────────
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        NativeMethods.AddExStyle(hwnd, NativeMethods.WS_EX_TOOLWINDOW);
+        PlaceOnMonitor();
+    }
+
+    private void PlaceOnMonitor()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        var b = _monitor.Bounds;
+        NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, b.X, b.Y, b.Width, b.Height, NativeMethods.SWP_SHOWWINDOW);
+    }
+
+    private void OnLoaded(object? sender, RoutedEventArgs e)
+    {
+        _dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        PlaceOnMonitor();
+        var hwnd = new WindowInteropHelper(this).Handle;
+        NativeMethods.ForceForeground(hwnd);
+        Activate();
+        Keyboard.Focus(this);
+        ResetView();
+        SetTool(_mode == FreezeMode.Annotate ? ToolKind.Pen : ToolKind.Select, hideToolbar: false);
+        UpdateCursor();
+        if (_mode == FreezeMode.Annotate)
+        {
+            if (S.Toolbar.Pinned) ShowToolbar(null);
+            if (!S.General.FirstRunDone) ShowToast("우클릭: 도구 모음 · 휠: 확대 · Esc: 원래 화면", 3.5);
+        }
+        else if (_mode == FreezeMode.Region) ShowToast("드래그해서 영역을 고르세요 · Esc: 취소", 2.2);
+        else ShowToast("캡처할 창을 클릭하세요 · Esc: 취소", 2.2);
+        if (_scene.LooksBlack) ShowBlackBanner();
+    }
+
+    private void ResetView()
+    {
+        double w = ActualWidth > 0 ? ActualWidth : Width, h = ActualHeight > 0 ? ActualHeight : Height;
+        _fitView = ViewTransform.Fit(_scene.PixelWidth, _scene.PixelHeight, w, h, 1.0 / _dpi);
+        _zoom = 1.0;
+        ApplyView(_fitView);
+    }
+
+    private void ApplyView(ViewTransform v)
+    {
+        _view = v;
+        _sceneView.RenderTransform = new MatrixTransform(v.Matrix);
+        RenderOptions.SetBitmapScalingMode(_sceneView, v.Scale * _dpi > 1.6 ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
+        if (_textBox != null && _editingText != null) PositionTextBox();
+        _overlay.InvalidateVisual();
+    }
+
+    // ───────────────────────── 렌더링(화면 좌표 오버레이) ─────────────────────────
+
+    private bool DrawOverlay(DrawingContext dc)
+    {
+        double w = _overlay.ActualWidth, h = _overlay.ActualHeight;
+        if (_mode != FreezeMode.Annotate)
+        {
+            var dim = new SolidColorBrush(Color.FromArgb(110, 0, 0, 0));
+            Rect? hole = null;
+            if (_regionSel is { } r && !r.IsEmpty) hole = _view.ToScreen(r);
+            else if (_mode == FreezeMode.Window && _hoverWindow != null) hole = _view.ToScreen(WindowRectInImage(_hoverWindow));
+            if (hole is { } hr)
+            {
+                var g = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(0, 0, w, h)), new RectangleGeometry(hr));
+                dc.DrawGeometry(dim, null, g);
+                dc.DrawRectangle(null, new Pen((Brush)FindResource("Tb.Accent"), 2), hr);
+                var img = _view.ToImage(hr.TopLeft);
+                var label = $"{Math.Round(hr.Width / _view.Scale)} × {Math.Round(hr.Height / _view.Scale)}";
+                DrawLabel(dc, label, new Point(hr.Left, Math.Max(4, hr.Top - 30)));
+            }
+            else
+            {
+                dc.DrawRectangle(dim, null, new Rect(0, 0, w, h));
+                // 십자선
+                var pen = new Pen(new SolidColorBrush(Color.FromArgb(140, 255, 255, 255)), 1);
+                dc.DrawLine(pen, new Point(_mouse.X, 0), new Point(_mouse.X, h));
+                dc.DrawLine(pen, new Point(0, _mouse.Y), new Point(w, _mouse.Y));
+            }
+            return true;
+        }
+
+        if (_preview != null)
+        {
+            dc.PushTransform(new MatrixTransform(_view.Matrix));
+            DrawPreview(dc, _preview);
+            dc.Pop();
+        }
+        if (_regionSel is { } sel && !sel.IsEmpty)
+        {
+            var sr = _view.ToScreen(sel);
+            var pen = new Pen((Brush)FindResource("Tb.Accent"), 1.5) { DashStyle = new DashStyle(new double[] { 4, 3 }, 0) };
+            dc.DrawRectangle(new SolidColorBrush(Color.FromArgb(30, 255, 116, 72)), pen, sr);
+        }
+        if (_selected != null && _scene.State.Objects.Contains(_selected))
+        {
+            var b = _selected.Bounds();
+            if (_selected is FocusLineAnnot) b = new RectD(0, b.Y, _scene.PixelWidth, b.H);
+            var sr = _view.ToScreen(b.Inflate(3 / _view.Scale));
+            var accent = (SolidColorBrush)FindResource("Tb.Accent");
+            dc.DrawRoundedRectangle(null, new Pen(Brushes.White, 3) { DashStyle = DashStyles.Solid }, sr, 3, 3);
+            dc.DrawRoundedRectangle(null, new Pen(accent, 1.5) { DashStyle = new DashStyle(new double[] { 3, 2 }, 0) }, sr, 3, 3);
+        }
+        // 브러시 미리보기 원
+        if (!_dragging && !_panning && _mouse.X >= 0 && _textBox == null && !IsOverUi(_mouse))
+        {
+            if (_tool is ToolKind.Pen or ToolKind.Highlighter)
+            {
+                double d = Math.Max(4, CurrentWidthImg() * _view.Scale);
+                var col = ColorUtil.ToColor(_tool == ToolKind.Highlighter ? S.Highlighter.Color : _color);
+                dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(_tool == ToolKind.Highlighter ? (byte)110 : (byte)230, col.R, col.G, col.B)),
+                    new Pen(new SolidColorBrush(Color.FromArgb(200, 255, 255, 255)), 1), _mouse, d / 2 + 0.5, d / 2 + 0.5);
+            }
+            else if (_tool == ToolKind.Eraser)
+            {
+                dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)), new Pen(Brushes.White, 1.5), _mouse, 9, 9);
+            }
+        }
+        return true;
+    }
+
+    private void DrawLabel(DrawingContext dc, string text, Point at)
+    {
+        var ft = new FormattedText(text, System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            new Typeface("Segoe UI Semibold"), 12.5, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        var r = new Rect(at.X, at.Y, ft.Width + 16, ft.Height + 8);
+        dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(230, 27, 29, 35)), null, r, 6, 6);
+        dc.DrawText(ft, new Point(at.X + 8, at.Y + 4));
+    }
+
+    private void DrawPreview(DrawingContext dc, Annot a)
+    {
+        switch (a)
+        {
+            case RedactAnnot r:
+                dc.DrawRectangle(Renderer.Brush(r.Color), new Pen(Brushes.White, 1 / _view.Scale), r.Rect.ToRect());
+                break;
+            case MosaicAnnot m:
+                Renderer.DrawMask(dc, _scene.Image, m);
+                dc.DrawRectangle(null, new Pen(Brushes.White, 1 / _view.Scale), m.Rect.ToRect());
+                break;
+            case SpotlightAnnot or FocusLineAnnot:
+                Renderer.DrawShades(dc, new Rect(0, 0, _scene.PixelWidth, _scene.PixelHeight), new List<Annot> { a });
+                break;
+            default:
+                Renderer.DrawAnnot(dc, a);
+                break;
+        }
+    }
+
+    // ───────────────────────── 도구 상태 ─────────────────────────
+
+    private double DipToImg(double dip) => _fitView.Scale > 0 ? dip / _fitView.Scale : dip * _dpi;
+
+    /// <summary>설정의 DIP 두께를 원본 이미지 픽셀로(정지 화면 1:1 기준). 확대 상태와 무관하게 같은 굵기로 기록한다.</summary>
+    private double CurrentWidthImg() => _tool switch
+    {
+        ToolKind.Highlighter => DipToImg(S.Highlighter.WidthDip) * _widthFactor,
+        ToolKind.Arrow => DipToImg(S.Arrow.WidthDip) * _widthFactor,
+        ToolKind.Line or ToolKind.Rect or ToolKind.Ellipse => DipToImg(S.Shape.WidthDip) * _widthFactor,
+        _ => DipToImg(S.Pen.WidthDip) * _widthFactor,
+    };
+
+    private T Styled<T>(T a, bool outline) where T : Annot
+    {
+        a.Color = _color;
+        a.Width = CurrentWidthImg();
+        a.Outline = outline;
+        a.OutlineColor = S.Outline.Color;
+        a.OutlineWidth = DipToImg(S.Outline.WidthDip);
+        return a;
+    }
+
+    private void SetTool(ToolKind tool, bool hideToolbar = true)
+    {
+        CommitText();
+        _tool = tool;
+        if (tool != ToolKind.Select) _selected = null;
+        foreach (var (k, b) in _toolButtons) b.IsChecked = k == tool;
+        UpdateCursor();
+        _overlay.InvalidateVisual();
+        if (hideToolbar && !S.Toolbar.Pinned) HideToolbar();
+    }
+
+    private void UpdateCursor()
+    {
+        if (_mode != FreezeMode.Annotate) { _overlay.Cursor = Cursors.Cross; return; }
+        if (_spaceDown || _panning) { _overlay.Cursor = Cursors.SizeAll; return; }
+        _overlay.Cursor = _tool switch
+        {
+            ToolKind.Pen or ToolKind.Highlighter or ToolKind.Eraser => Cursors.None,
+            ToolKind.Text => Cursors.IBeam,
+            ToolKind.Select => Cursors.Arrow,
+            _ => Cursors.Cross,
+        };
+    }
+
+    // ───────────────────────── 마우스 ─────────────────────────
+
+    private bool IsOverUi(Point p)
+    {
+        foreach (var el in new FrameworkElement?[] { _toolbar, _recallStrip, _regionBar, _banner })
+        {
+            if (el == null || el.Visibility != Visibility.Visible) continue;
+            var pos = el.TranslatePoint(new Point(0, 0), _root);
+            if (new Rect(pos, new Size(el.ActualWidth, el.ActualHeight)).Contains(p)) return true;
+        }
+        return false;
+    }
+
+    private void OnMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        var p = e.GetPosition(_overlay);
+        _mouse = p;
+        var img = _view.ToImage(p);
+
+        if (e.ChangedButton == MouseButton.Middle || (e.ChangedButton == MouseButton.Left && _spaceDown))
+        {
+            _panning = true; _panStart = p; _panStartView = _view;
+            _overlay.CaptureMouse(); UpdateCursor();
+            e.Handled = true; return;
+        }
+
+        if (e.ChangedButton == MouseButton.Right)
+        {
+            if (_dragging) { CancelDrag(); e.Handled = true; return; }
+            if (_mode == FreezeMode.Annotate) { CommitText(); ShowToolbar(p); }
+            else Finish();
+            e.Handled = true; return;
+        }
+        if (e.ChangedButton != MouseButton.Left) return;
+
+        if (_textBox != null) { CommitText(); e.Handled = true; return; }
+        if (_toolbar != null && _toolbar.Visibility == Visibility.Visible && !S.Toolbar.Pinned) HideToolbar();
+
+        if (_mode == FreezeMode.Region)
+        {
+            HideRegionBar();
+            _dragStartImg = ClampImg(img); _dragging = true; _regionSel = null;
+            _overlay.CaptureMouse(); e.Handled = true; return;
+        }
+        if (_mode == FreezeMode.Window)
+        {
+            if (_hoverWindow != null) { _regionSel = WindowRectInImage(_hoverWindow); ShowRegionBar(); }
+            e.Handled = true; return;
+        }
+
+        _dragStartImg = img; _dragStartScreen = p;
+        double tol = 7 / _view.Scale;
+
+        if (e.ClickCount == 2 && (_tool is ToolKind.Select or ToolKind.Text))
+        {
+            if (ShapeRecognizer.HitTop(_scene.State.Objects, img, tol) is TextAnnot ta) { BeginTextEdit(ta); e.Handled = true; return; }
+        }
+
+        switch (_tool)
+        {
+            case ToolKind.Pen:
+            case ToolKind.Highlighter:
+                var stroke = Styled(new StrokeAnnot { Points = { img } }, _tool == ToolKind.Pen && S.Pen.Outline);
+                if (_tool == ToolKind.Highlighter) { stroke.Highlighter = true; stroke.Color = S.Highlighter.Color; stroke.Opacity = S.Highlighter.Opacity; }
+                _preview = stroke;
+                break;
+            case ToolKind.Line: _preview = Styled(new LineAnnot { P1 = img, P2 = img }, S.Shape.Outline); break;
+            case ToolKind.Arrow:
+                _preview = Styled(new ArrowAnnot { P1 = img, P2 = img, Head = DipToImg(S.Arrow.HeadDip) * Math.Sqrt(_widthFactor) }, S.Arrow.Outline);
+                break;
+            case ToolKind.Rect: _preview = Styled(new RectAnnot { Rect = new RectD(img.X, img.Y, 0, 0) }, S.Shape.Outline); break;
+            case ToolKind.Ellipse: _preview = Styled(new EllipseAnnot { Rect = new RectD(img.X, img.Y, 0, 0) }, S.Shape.Outline); break;
+            case ToolKind.Redact: _preview = new RedactAnnot { Rect = new RectD(img.X, img.Y, 0, 0), Color = S.Mask.RedactColor }; break;
+            case ToolKind.Mosaic: _preview = new MosaicAnnot { Rect = new RectD(img.X, img.Y, 0, 0), Block = DipToImg(S.Mask.MosaicBlockDip) }; break;
+            case ToolKind.Spotlight: _preview = new SpotlightAnnot { Rect = new RectD(img.X, img.Y, 0, 0), Shade = S.Focus.ShadeOpacity }; break;
+            case ToolKind.FocusLine:
+                _preview = new FocusLineAnnot { Top = img.Y - DipToImg(S.Focus.LineHeightDip) / 2, Height = DipToImg(S.Focus.LineHeightDip), Shade = S.Focus.ShadeOpacity };
+                break;
+            case ToolKind.Crop:
+            case ToolKind.RegionCopy:
+                _regionSel = new RectD(img.X, img.Y, 0, 0);
+                break;
+            case ToolKind.Number:
+                AddNumber(img);
+                e.Handled = true; return;
+            case ToolKind.Text:
+                var hitText = ShapeRecognizer.HitTop(_scene.State.Objects, img, tol) as TextAnnot;
+                if (hitText != null) BeginTextEdit(hitText); else BeginTextNew(img);
+                e.Handled = true; return;
+            case ToolKind.Eraser:
+                _eraseRecorded = false;
+                EraseAt(img);
+                break;
+            case ToolKind.Select:
+                _selected = ShapeRecognizer.HitTop(_scene.State.Objects, img, tol);
+                _moveRecorded = false; _lastMoveImg = img;
+                break;
+        }
+        _dragging = true;
+        _overlay.CaptureMouse();
+        _overlay.InvalidateVisual();
+        e.Handled = true;
+    }
+
+    private void OnMouseMove(object sender, MouseEventArgs e)
+    {
+        var p = e.GetPosition(_overlay);
+        _mouse = p;
+        var img = _view.ToImage(p);
+
+        if (_panning)
+        {
+            ApplyView(new ViewTransform(_panStartView.Scale, _panStartView.OffsetX + p.X - _panStart.X, _panStartView.OffsetY + p.Y - _panStart.Y));
+            return;
+        }
+
+        if (_mode == FreezeMode.Window && !_dragging && _regionBar == null)
+        {
+            var screenPhys = new Point(_monitor.Bounds.X + img.X * ImageToPhys(), _monitor.Bounds.Y + img.Y * ImageToPhys());
+            _hoverWindow = _windows.FirstOrDefault(wi => wi.Bounds.X <= screenPhys.X && screenPhys.X < wi.Bounds.X + wi.Bounds.Width
+                                                       && wi.Bounds.Y <= screenPhys.Y && screenPhys.Y < wi.Bounds.Y + wi.Bounds.Height);
+            _overlay.InvalidateVisual();
+            return;
+        }
+
+        if (!_dragging) { _overlay.InvalidateVisual(); return; }
+        bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+
+        if (_mode == FreezeMode.Region)
+        {
+            _regionSel = RectD.FromPoints(_dragStartImg, ClampImg(img));
+            _overlay.InvalidateVisual(); return;
+        }
+
+        switch (_preview)
+        {
+            case StrokeAnnot s:
+                var last = s.Points[^1];
+                if ((img - last).Length * _view.Scale >= 0.75)
+                {
+                    // 빠른 이동 시 사이 점이 빠져도 선분으로 이어진다. 이벤트 사이 중간점을 보간해 곡선이 각지지 않게 한다.
+                    s.Points.Add(img);
+                }
+                break;
+            case LineAnnot l:
+                l.P2 = shift ? Snap45(l.P1, img) : img;
+                break;
+            case FocusLineAnnot f:
+                double y0 = Math.Min(_dragStartImg.Y, img.Y), y1 = Math.Max(_dragStartImg.Y, img.Y);
+                if (y1 - y0 > 4 / _view.Scale) { f.Top = y0; f.Height = y1 - y0; }
+                break;
+            case BoxAnnot b:
+                var end = img;
+                if (shift)
+                {
+                    double d = Math.Max(Math.Abs(img.X - _dragStartImg.X), Math.Abs(img.Y - _dragStartImg.Y));
+                    end = new Pt(_dragStartImg.X + Math.Sign(img.X - _dragStartImg.X) * d, _dragStartImg.Y + Math.Sign(img.Y - _dragStartImg.Y) * d);
+                }
+                b.Rect = RectD.FromPoints(_dragStartImg, end);
+                break;
+        }
+        if (_tool is ToolKind.Crop or ToolKind.RegionCopy) _regionSel = RectD.FromPoints(ClampImg(_dragStartImg), ClampImg(img));
+        if (_tool == ToolKind.Eraser) EraseAt(img);
+        if (_tool == ToolKind.Select && _selected != null)
+        {
+            var d = img - _lastMoveImg;
+            if (Math.Abs(d.X) + Math.Abs(d.Y) > 0)
+            {
+                if (!_moveRecorded) { _scene.History.Record(_scene.State); _moveRecorded = true; _scene.Dirty = true; }
+                if (_selected is FocusLineAnnot) _selected.Move(0, d.Y); else _selected.Move(d.X, d.Y);
+                _lastMoveImg = img;
+                _sceneView.InvalidateVisual();
+            }
+        }
+        _overlay.InvalidateVisual();
+    }
+
+    private void OnMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_panning && (e.ChangedButton == MouseButton.Middle || e.ChangedButton == MouseButton.Left))
+        {
+            _panning = false; _overlay.ReleaseMouseCapture(); UpdateCursor(); e.Handled = true; return;
+        }
+        if (e.ChangedButton != MouseButton.Left || !_dragging) return;
+        _dragging = false;
+        _overlay.ReleaseMouseCapture();
+        var img = _view.ToImage(e.GetPosition(_overlay));
+        double minDrag = 4 / _view.Scale;
+
+        if (_mode == FreezeMode.Region)
+        {
+            if (_regionSel is { } r && r.W > minDrag && r.H > minDrag) ShowRegionBar();
+            else _regionSel = null;
+            _overlay.InvalidateVisual(); e.Handled = true; return;
+        }
+
+        var p = _preview;
+        _preview = null;
+        switch (p)
+        {
+            case StrokeAnnot s:
+                if (s.Points.Count == 1) s.Points.Add(new Pt(s.Points[0].X + 0.01, s.Points[0].Y));
+                Commit(s);
+                if (!s.Highlighter && S.Pen.ShapeAssist && ShapeRecognizer.Recognize(s) is { } shape)
+                {
+                    _scene.Apply(st => { var i = st.Objects.FindIndex(o => o.Id == s.Id); if (i >= 0) st.Objects[i] = shape; });
+                    AfterChange();
+                    ShowToast("도형으로 보정했습니다 · 실행 취소로 원래 필기", 1.6);
+                }
+                break;
+            case LineAnnot l when (l.P2 - l.P1).Length > minDrag:
+                Commit(l); break;
+            case FocusLineAnnot f:
+                Commit(f); break;
+            case BoxAnnot b when b.Rect.W > minDrag && b.Rect.H > minDrag:
+                Commit(b); break;
+        }
+
+        if (_tool == ToolKind.Crop)
+        {
+            var sel = _regionSel; _regionSel = null;
+            if (sel is { } c && c.W > minDrag && c.H > minDrag) { _scene.Apply(st => st.Crop = c); AfterChange(); ShowToast("자르기 적용 · 복사·저장에 반영됩니다", 1.6); }
+            else if (_scene.State.Crop != null) { _scene.Apply(st => st.Crop = null); AfterChange(); ShowToast("자르기 해제", 1.2); }
+        }
+        else if (_tool == ToolKind.RegionCopy)
+        {
+            var sel = _regionSel; _regionSel = null;
+            if (sel is { } c && c.W > minDrag && c.H > minDrag) CopyRegion(c);
+        }
+        _overlay.InvalidateVisual();
+        e.Handled = true;
+    }
+
+    private void CancelDrag()
+    {
+        _dragging = false; _preview = null; _regionSel = null;
+        _overlay.ReleaseMouseCapture();
+        _overlay.InvalidateVisual();
+    }
+
+    private void OnWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_mode != FreezeMode.Annotate) return;
+        var p = e.GetPosition(_overlay);
+        double factor = e.Delta > 0 ? S.Zoom.Step : 1 / S.Zoom.Step;
+        double newZoom = Math.Clamp(_zoom * factor, 1.0, S.Zoom.Max);
+        if (Math.Abs(newZoom - _zoom) < 1e-6) return;
+        if (newZoom <= 1.0001) { ResetView(); ShowZoom(); return; }
+        _zoom = newZoom;
+        ApplyView(_view.ZoomAt(p, _fitView.Scale * _zoom));
+        ShowZoom();
+        e.Handled = true;
+    }
+
+    private void ShowZoom() => ShowToast($"확대 {_zoom * 100:0}%  ·  원래 배율: {Gesture("zoomReset")}", 0.9);
+
+    private static Pt Snap45(Pt a, Pt b)
+    {
+        var d = b - a;
+        double ang = Math.Round(Math.Atan2(d.Y, d.X) / (Math.PI / 4)) * (Math.PI / 4);
+        double len = d.Length;
+        return new Pt(a.X + Math.Cos(ang) * len, a.Y + Math.Sin(ang) * len);
+    }
+
+    private Pt ClampImg(Pt p) => new(Math.Clamp(p.X, 0, _scene.PixelWidth), Math.Clamp(p.Y, 0, _scene.PixelHeight));
+
+    private double ImageToPhys() => _scene.Source == "monitor" ? 1.0 : 1.0;
+
+    private RectD WindowRectInImage(WindowEnumerator.WindowItem w)
+    {
+        var r = new RectD(w.Bounds.X - _monitor.Bounds.X, w.Bounds.Y - _monitor.Bounds.Y, w.Bounds.Width, w.Bounds.Height);
+        return r.Intersect(new RectD(0, 0, _scene.PixelWidth, _scene.PixelHeight));
+    }
+
+    // ───────────────────────── 편집 동작 ─────────────────────────
+
+    private void Commit(Annot a)
+    {
+        a.Id = _scene.NewId();
+        a.CreatedAt = DateTime.Now;
+        _scene.Apply(s => s.Objects.Add(a));
+        AfterChange();
+    }
+
+    private void AfterChange()
+    {
+        _sceneView.InvalidateVisual();
+        _overlay.InvalidateVisual();
+        _host.OnSceneChanged(_scene);
+        UpdateSceneButtons();
+    }
+
+    private void AddNumber(Pt at)
+    {
+        var n = new NumberAnnot
+        {
+            Center = at,
+            Value = _scene.State.NextNumber(),
+            Diameter = DipToImg(S.Number.DiameterDip) * _widthFactor,
+            Color = S.Number.Fill,
+            TextColor = S.Number.Text,
+            Outline = S.Number.Outline,
+            OutlineColor = S.Outline.Color,
+            OutlineWidth = DipToImg(S.Outline.WidthDip),
+        };
+        Commit(n);
+    }
+
+    private void ResetNumbers()
+    {
+        _scene.Apply(s => { s.NumberStart = S.Number.Start; s.NumberAfterId = _scene.NewId(); });
+        AfterChange();
+        ShowToast($"번호를 {S.Number.Start}부터 다시 시작합니다", 1.4);
+    }
+
+    private void EraseAt(Pt img)
+    {
+        var hit = ShapeRecognizer.HitTop(_scene.State.Objects, img, 9 / _view.Scale);
+        if (hit == null) return;
+        if (!_eraseRecorded) { _scene.History.Record(_scene.State); _eraseRecorded = true; }
+        _scene.State.Objects.Remove(hit);
+        _scene.Dirty = true;
+        AfterChange();
+    }
+
+    private void DeleteSelected()
+    {
+        if (_selected == null) return;
+        var id = _selected.Id;
+        _scene.Apply(s => s.Objects.RemoveAll(o => o.Id == id));
+        _selected = null;
+        AfterChange();
+    }
+
+    private void Undo()
+    {
+        CommitText();
+        if (_scene.Undo()) { _selected = null; AfterChange(); } else ShowToast("더 취소할 판서가 없습니다", 1);
+    }
+
+    private void Redo()
+    {
+        CommitText();
+        if (_scene.Redo()) { _selected = null; AfterChange(); }
+    }
+
+    private void ClearAll()
+    {
+        CommitText();
+        if (!_scene.HasAnnotations) return;
+        _scene.Apply(s => { s.Objects.Clear(); s.Crop = null; s.NumberAfterId = 0; s.NumberStart = S.Number.Start; });
+        _selected = null;
+        AfterChange();
+        ShowToast("판서를 모두 지웠습니다 · 실행 취소로 되돌리기", 1.6);
+    }
+
+    // ───────────────────────── 텍스트 ─────────────────────────
+
+    private void BeginTextNew(Pt at)
+    {
+        var t = new TextAnnot
+        {
+            Position = at, Text = "", FontSize = DipToImg(S.Text.SizeDip) * _widthFactor, Font = S.Text.Font, Bold = S.Text.Bold,
+            Color = _color, Outline = S.Text.Outline, OutlineColor = S.Outline.Color, OutlineWidth = DipToImg(S.Outline.WidthDip),
+            BackColor = S.Text.Background ? S.Text.BackColor : null,
+        };
+        StartTextBox(t, isNew: true);
+    }
+
+    private void BeginTextEdit(TextAnnot t)
+    {
+        _selected = null;
+        StartTextBox(t, isNew: false);
+        _sceneView.InvalidateVisual();
+    }
+
+    private bool _textIsNew;
+
+    private void StartTextBox(TextAnnot t, bool isNew)
+    {
+        CommitText();
+        _editingText = t; _textIsNew = isNew;
+        var col = ColorUtil.ToColor(t.Color);
+        _textBox = new TextBox
+        {
+            Text = t.Text,
+            AcceptsReturn = true,
+            Background = string.IsNullOrEmpty(t.BackColor) ? new SolidColorBrush(Color.FromArgb(40, 0, 0, 0)) : new SolidColorBrush(ColorUtil.ToColor(t.BackColor)),
+            Foreground = new SolidColorBrush(col),
+            CaretBrush = new SolidColorBrush(col),
+            BorderBrush = (Brush)FindResource("Tb.Accent"),
+            BorderThickness = new Thickness(1.5),
+            FontFamily = new FontFamily(t.Font + ", Malgun Gothic"),
+            FontWeight = t.Bold ? FontWeights.Bold : FontWeights.Normal,
+            MinWidth = 120,
+            Padding = new Thickness(2),
+        };
+        InputMethod.SetIsInputMethodEnabled(_textBox, true);
+        _textBox.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) { CommitText(); e.Handled = true; }
+            else if (e.Key == Key.Return && !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) { CommitText(); e.Handled = true; }
+        };
+        _ui.Children.Add(_textBox);
+        PositionTextBox();
+        _textBox.Loaded += (_, _) => { _textBox?.Focus(); Keyboard.Focus(_textBox); _textBox?.SelectAll(); };
+        _overlay.InvalidateVisual();
+    }
+
+    private void PositionTextBox()
+    {
+        if (_textBox == null || _editingText == null) return;
+        var p = _view.ToScreen(_editingText.Position);
+        _textBox.FontSize = Math.Max(8, _editingText.FontSize * _view.Scale);
+        Canvas.SetLeft(_textBox, p.X - 4);
+        Canvas.SetTop(_textBox, p.Y - 4);
+    }
+
+    private void CommitText()
+    {
+        if (_textBox == null || _editingText == null) return;
+        var text = _textBox.Text.TrimEnd();
+        var t = _editingText;
+        _ui.Children.Remove(_textBox);
+        _textBox = null; _editingText = null;
+        if (_textIsNew)
+        {
+            if (text.Length > 0) { t.Text = text; Commit(t); }
+        }
+        else
+        {
+            var id = t.Id;
+            if (text != t.Text)
+            {
+                _scene.Apply(s =>
+                {
+                    var i = s.Objects.FindIndex(o => o.Id == id);
+                    if (i < 0) return;
+                    if (text.Length == 0) s.Objects.RemoveAt(i);
+                    else if (s.Objects[i] is TextAnnot ta) ta.Text = text;
+                });
+                AfterChange();
+            }
+        }
+        _sceneView.InvalidateVisual();
+        Keyboard.Focus(this);
+    }
+
+    // ───────────────────────── 키보드 ─────────────────────────
+
+    private string Gesture(string action) =>
+        S.Hotkeys.Annotation.TryGetValue(action, out var g) && g != null ? g : "없음";
+
+    private bool Is(string action, Key key, ModifierKeys mods) =>
+        S.Hotkeys.Annotation.TryGetValue(action, out var g) && HotkeyGesture.TryParse(g, out var hk) && hk.Matches(key, mods);
+
+    private void OnKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_textBox != null && _textBox.IsKeyboardFocusWithin) return; // 텍스트 입력 중에는 글자 키를 도구로 해석하지 않는다.
+        var key = HotkeyGesture.RealKey(e);
+        var mods = Keyboard.Modifiers;
+
+        if (key == Key.Space && mods == ModifierKeys.None)
+        {
+            if (!_spaceDown) { _spaceDown = true; UpdateCursor(); }
+            e.Handled = true; return;
+        }
+
+        if (_mode != FreezeMode.Annotate)
+        {
+            if (key == Key.Escape) { if (_regionBar != null) { HideRegionBar(); _regionSel = null; _overlay.InvalidateVisual(); } else Finish(); }
+            else if (key == Key.Return && _regionSel != null) RegionAction("copy");
+            e.Handled = true; return;
+        }
+
+        if (Is("exit", key, mods))
+        {
+            if (_dragging) CancelDrag();
+            else if (_recallStrip != null) HideRecallStrip();
+            else if (_toolbar != null && _toolbar.Visibility == Visibility.Visible && !S.Toolbar.Pinned) HideToolbar();
+            else Finish();
+            e.Handled = true; return;
+        }
+        if (_dragging) { e.Handled = true; return; }
+
+        string? action = HotkeyActions.DefaultAnnotation.Keys.FirstOrDefault(a => a != "exit" && Is(a, key, mods));
+        if (action == null)
+        {
+            if (_selected != null && mods == ModifierKeys.None && key is Key.Up or Key.Down)
+            {
+                double step = _selected is FocusLineAnnot fl ? fl.Height : 1;
+                _scene.Apply(_ => { });
+                var target = _scene.State.Objects.FirstOrDefault(o => o.Id == _selected.Id);
+                target?.Move(0, key == Key.Up ? -step : step);
+                _selected = target;
+                AfterChange();
+                e.Handled = true;
+            }
+            return;
+        }
+        e.Handled = true;
+        RunAction(action);
+    }
+
+    private void OnKeyUp(object sender, KeyEventArgs e)
+    {
+        if (HotkeyGesture.RealKey(e) == Key.Space && _spaceDown) { _spaceDown = false; UpdateCursor(); e.Handled = true; }
+    }
+
+    private void RunAction(string action)
+    {
+        switch (action)
+        {
+            case "copy": CopyScene(); break;
+            case "save": SaveScene(original: false); break;
+            case "undo": Undo(); break;
+            case "redo": Redo(); break;
+            case "previous": Navigate(-1); break;
+            case "next": Navigate(+1); break;
+            case "toolbar": if (_toolbar?.Visibility == Visibility.Visible) HideToolbar(); else ShowToolbar(Mouse.GetPosition(_root)); break;
+            case "select": SetTool(ToolKind.Select); break;
+            case "pen": SetTool(ToolKind.Pen); break;
+            case "highlighter": SetTool(ToolKind.Highlighter); break;
+            case "line": SetTool(ToolKind.Line); break;
+            case "arrow": SetTool(ToolKind.Arrow); break;
+            case "rect": SetTool(ToolKind.Rect); break;
+            case "ellipse": SetTool(ToolKind.Ellipse); break;
+            case "number": SetTool(ToolKind.Number); break;
+            case "text": SetTool(ToolKind.Text); break;
+            case "eraser": SetTool(ToolKind.Eraser); break;
+            case "redact": SetTool(ToolKind.Redact); ShowToast("불투명 가리기: 학생 배포본의 개인정보는 이 도구로 가리세요", 2.2); break;
+            case "mosaic": SetTool(ToolKind.Mosaic); ShowToast("모자이크는 정보를 완전히 지우지 못할 수 있습니다", 2.2); break;
+            case "crop": SetTool(ToolKind.Crop); ShowToast("자를 영역을 드래그 · 클릭하면 자르기 해제", 1.8); break;
+            case "spotlight": SetTool(ToolKind.Spotlight); break;
+            case "focusline": SetTool(ToolKind.FocusLine); ShowToast("강조할 줄을 클릭하거나 위아래로 드래그 · ↑↓로 이동", 2); break;
+            case "regionCopy": SetTool(ToolKind.RegionCopy); ShowToast("복사할 영역을 드래그하세요", 1.4); break;
+            case "delete": DeleteSelected(); break;
+            case "clearAll": ClearAll(); break;
+            case "zoomReset": ResetView(); ShowZoom(); break;
+            case "numberReset": ResetNumbers(); break;
+            case "keep": ToggleKeep(); break;
+            case "recallStrip": if (_recallStrip != null) HideRecallStrip(); else ShowRecallStrip(); break;
+            default:
+                if (action.StartsWith("color") && int.TryParse(action.AsSpan(5), out var ci))
+                {
+                    var pal = S.Toolbar.Palette;
+                    if (ci - 1 < pal.Count) SetColor(pal[ci - 1]);
+                }
+                break;
+        }
+    }
+
+    private void SetColor(string hex)
+    {
+        _color = hex;
+        _host.RememberRecentColor(hex);
+        if (_selected != null && _selected is not (RedactAnnot or MosaicAnnot or SpotlightAnnot or FocusLineAnnot))
+        {
+            var id = _selected.Id;
+            _scene.Apply(s => { var o = s.Objects.FirstOrDefault(x => x.Id == id); if (o != null) o.Color = hex; });
+            _selected = _scene.State.Objects.FirstOrDefault(x => x.Id == id);
+            AfterChange();
+        }
+        RefreshSwatches();
+        _overlay.InvalidateVisual();
+        if (_tool is ToolKind.Highlighter or ToolKind.Eraser or ToolKind.Select or ToolKind.Redact or ToolKind.Mosaic
+            or ToolKind.Spotlight or ToolKind.FocusLine or ToolKind.Crop or ToolKind.RegionCopy)
+            SetTool(ToolKind.Pen, hideToolbar: false);
+    }
+
+    // ───────────────────────── 출력 ─────────────────────────
+
+    private void CopyScene()
+    {
+        CommitText();
+        var bmp = Renderer.Flatten(_scene.Image, _scene.State);
+        if (_host.CopyImage(bmp, out var err))
+            ShowToast(_scene.HasMasks ? "판서 포함 이미지를 복사했습니다(가리기 확정)" : "판서 포함 이미지를 복사했습니다", 1.4);
+        else ShowToast("복사 실패: " + err, 3);
+    }
+
+    private void CopyRegion(RectD r)
+    {
+        var full = Renderer.Flatten(_scene.Image, _scene.State, applyCrop: false);
+        var part = Renderer.Crop(full, r);
+        if (_host.CopyImage(part, out var err)) ShowToast($"선택 영역 {part.PixelWidth}×{part.PixelHeight} 을 복사했습니다", 1.4);
+        else ShowToast("복사 실패: " + err, 3);
+    }
+
+    private void SaveScene(bool original)
+    {
+        CommitText();
+        if (original && _scene.HasMasks)
+        {
+            var ok = MessageBox.Show(this,
+                "이 장면에는 가리기가 있습니다.\n원본 별도 저장은 가리기 전 화면을 그대로 저장합니다.\n공유 폴더가 아닌 곳에 보관하세요. 계속할까요?",
+                "원본 별도 저장", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+            if (!ok) return;
+        }
+        var bmp = original ? _scene.Image : Renderer.Flatten(_scene.Image, _scene.State);
+        var path = _host.SaveImage(bmp, original, out var err);
+        if (path != null) ShowToast((original ? "원본 저장: " : "저장: ") + System.IO.Path.GetFileName(path), 2);
+        else ShowToast("저장하지 못했습니다(판서는 그대로 유지): " + err, 4);
+    }
+
+    // ───────────────────────── 장면 이동(Recall) ─────────────────────────
+
+    private List<Scene> SceneList()
+    {
+        var list = _host.Recall.Scenes.ToList();
+        if (!list.Contains(_scene)) list.Add(_scene);
+        return list;
+    }
+
+    private void Navigate(int dir)
+    {
+        CommitText();
+        var list = SceneList();
+        int i = list.IndexOf(_scene);
+        int j = i + dir;
+        if (j < 0 || j >= list.Count) { ShowToast(dir < 0 ? "가장 오래된 장면입니다" : "가장 최근 장면입니다", 1); return; }
+        SwitchTo(list[j]);
+        ShowToast($"장면 {j + 1}/{list.Count} · {list[j].CapturedAt:HH:mm:ss}", 1.2);
+    }
+
+    /// <summary>장면을 바꾼다. 장면 조회는 새 캡처를 만들지 않으며, 떠나는 장면의 판서는 그대로 보존된다.</summary>
+    public void SwitchTo(Scene target)
+    {
+        if (target == _scene) return;
+        var leaving = _scene;
+        _host.OnSceneLeft(leaving);
+        if (!leaving.HasAnnotations && !leaving.Kept && _host.Recall.Contains(leaving) && !leaving.EverAnnotated) _host.Recall.Remove(leaving);
+        _scene = target;
+        _selected = null; _preview = null;
+        _sceneView.Scene = target;
+        ResetView();
+        UpdateSceneButtons();
+        if (_recallStrip != null) ShowRecallStrip();
+        HideBanner();
+        if (target.LooksBlack) ShowBlackBanner();
+    }
+
+    private void ToggleKeep()
+    {
+        _scene.Kept = !_scene.Kept;
+        if (_scene.Kept) _host.Recall.Offer(_scene);
+        _host.OnSceneChanged(_scene);
+        UpdateSceneButtons();
+        ShowToast(_scene.Kept ? "이 장면을 보관합니다(최근 장면에 남김)" : "보관 해제", 1.2);
+    }
+
+    // ───────────────────────── 종료 ─────────────────────────
+
+    public void Finish()
+    {
+        if (_closing) return;
+        _closing = true;
+        CommitText();
+        Close();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
+        _closing = true;
+        if (_mode == FreezeMode.Annotate) _host.OnSceneLeft(_scene);
+        Finished?.Invoke(this);
+        // 원래 앱으로 입력을 돌려준다.
+        if (_returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo)) NativeMethods.ForceForeground(_returnTo);
+    }
+
+    // ───────────────────────── 영역·창 선택 결과 ─────────────────────────
+
+    private void ShowRegionBar()
+    {
+        HideRegionBar();
+        if (_regionSel is not { } r) return;
+        var bar = new StackPanel { Orientation = Orientation.Horizontal };
+        bar.Children.Add(PillButton("draw", "판서하기", () => RegionAction("annotate")));
+        bar.Children.Add(PillButton("copy", "복사  Enter", () => RegionAction("copy"), primary: true));
+        bar.Children.Add(PillButton("save", "저장", () => RegionAction("save")));
+        bar.Children.Add(PillButton("close", "취소", () => { HideRegionBar(); _regionSel = null; _overlay.InvalidateVisual(); }));
+        _regionBar = ToolbarShell(bar);
+        _ui.Children.Add(_regionBar);
+        _regionBar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var sr = _view.ToScreen(r);
+        double x = Math.Clamp(sr.Right - _regionBar.DesiredSize.Width, 8, ActualWidth - _regionBar.DesiredSize.Width - 8);
+        double y = sr.Bottom + 10;
+        if (y + _regionBar.DesiredSize.Height > ActualHeight - 8) y = Math.Max(8, sr.Top - _regionBar.DesiredSize.Height - 10);
+        Canvas.SetLeft(_regionBar, x); Canvas.SetTop(_regionBar, y);
+        _overlay.InvalidateVisual();
+    }
+
+    private void HideRegionBar()
+    {
+        if (_regionBar != null) _ui.Children.Remove(_regionBar);
+        _regionBar = null;
+    }
+
+    private void RegionAction(string what)
+    {
+        if (_regionSel is not { } r || r.IsEmpty) return;
+        var part = Renderer.Crop(_scene.Image, r);
+        switch (what)
+        {
+            case "copy":
+                if (_host.CopyImage(part, out var err)) { Finish(); }
+                else ShowToast("복사 실패: " + err, 3);
+                break;
+            case "save":
+                var path = _host.SaveImage(part, false, out var serr);
+                if (path != null) Finish(); else ShowToast("저장 실패: " + serr, 4);
+                break;
+            case "annotate":
+                _closing = true;
+                Close();
+                _host.AnnotateCapture(part, _monitor, _returnTo, _mode == FreezeMode.Window ? "window" : "region");
+                break;
+        }
+    }
+
+    // ───────────────────────── 도구 모음 ─────────────────────────
+
+    private Border ToolbarShell(UIElement content)
+    {
+        var b = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb((byte)(255 * S.Toolbar.Opacity), 0x1B, 0x1D, 0x23)),
+            BorderBrush = (Brush)FindResource("Tb.Border"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(6),
+            Child = content,
+            Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 22, ShadowDepth = 4, Opacity = 0.45, Color = Colors.Black },
+        };
+        return b;
+    }
+
+    private Button PillButton(string icon, string label, Action click, bool primary = false)
+    {
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 12, 0) };
+        sp.Children.Add(Icons.Make(icon, 18));
+        sp.Children.Add(new TextBlock { Text = label, Margin = new Thickness(7, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, FontSize = 13.5 });
+        var b = new Button { Content = sp, Height = 38, Style = (Style)FindResource("Tb.Action"), Margin = new Thickness(2, 0, 2, 0) };
+        if (primary) { b.Background = (Brush)FindResource("Tb.Accent"); b.Foreground = Brushes.White; }
+        b.Click += (_, _) => click();
+        return b;
+    }
+
+    private ToggleButton? _btnOutline, _btnAssist, _btnKeep, _btnPin;
+    private Button? _btnPrev, _btnNext, _btnUndo, _btnRedo;
+    private readonly List<(Border Ring, string Hex)> _swatches = new();
+    private readonly List<(ToggleButton Btn, double Factor)> _widthButtons = new();
+
+    private void BuildToolbar()
+    {
+        double hit = S.Toolbar.HitTargetDip, icon = S.Toolbar.IconDip;
+        bool horizontal = S.Toolbar.Layout != "vertical";
+        _toolButtons.Clear(); _swatches.Clear(); _widthButtons.Clear();
+
+        ToggleButton Tool(ToolKind kind, string iconKey, string action)
+        {
+            var tb = new ToggleButton { Width = hit, Height = hit, Style = (Style)FindResource("Tb.Toggle"), Content = Icons.Make(iconKey, icon) };
+            tb.ToolTip = Tip(HotkeyActions.Labels[action], action);
+            tb.Click += (_, _) => SetTool(kind);
+            _toolButtons[kind] = tb;
+            return tb;
+        }
+        Button Act(string iconKey, string label, string? action, Action run)
+        {
+            var b = new Button { Width = hit, Height = hit, Style = (Style)FindResource("Tb.Action"), Content = Icons.Make(iconKey, icon) };
+            b.ToolTip = Tip(label, action);
+            b.Click += (_, _) => { run(); if (!S.Toolbar.Pinned && action is not ("undo" or "redo" or "previous" or "next")) HideToolbar(); };
+            return b;
+        }
+        ToggleButton Flag(string iconKey, string label, bool value, Action<bool> set)
+        {
+            var t = new ToggleButton { Width = hit, Height = hit, Style = (Style)FindResource("Tb.Toggle"), Content = Icons.Make(iconKey, icon), IsChecked = value };
+            t.ToolTip = Tip(label, null);
+            t.Click += (_, _) => set(t.IsChecked == true);
+            return t;
+        }
+
+        WrapPanel Group() => new() { Orientation = horizontal ? Orientation.Horizontal : Orientation.Vertical };
+
+        var gTools = Group();
+        gTools.Children.Add(Tool(ToolKind.Select, "select", "select"));
+        gTools.Children.Add(Tool(ToolKind.Pen, "pen", "pen"));
+        gTools.Children.Add(Tool(ToolKind.Highlighter, "highlighter", "highlighter"));
+        gTools.Children.Add(Tool(ToolKind.Line, "line", "line"));
+        gTools.Children.Add(Tool(ToolKind.Arrow, "arrow", "arrow"));
+        gTools.Children.Add(Tool(ToolKind.Rect, "rect", "rect"));
+        gTools.Children.Add(Tool(ToolKind.Ellipse, "ellipse", "ellipse"));
+        gTools.Children.Add(Tool(ToolKind.Number, "number", "number"));
+        gTools.Children.Add(Tool(ToolKind.Text, "text", "text"));
+        gTools.Children.Add(Tool(ToolKind.Eraser, "eraser", "eraser"));
+
+        var gMask = Group();
+        gMask.Children.Add(Tool(ToolKind.Redact, "redact", "redact"));
+        gMask.Children.Add(Tool(ToolKind.Mosaic, "mosaic", "mosaic"));
+        gMask.Children.Add(Tool(ToolKind.Spotlight, "spotlight", "spotlight"));
+        gMask.Children.Add(Tool(ToolKind.FocusLine, "focusline", "focusline"));
+        gMask.Children.Add(Tool(ToolKind.Crop, "crop", "crop"));
+        gMask.Children.Add(Tool(ToolKind.RegionCopy, "regionCopy", "regionCopy"));
+        gMask.Children.Add(Divider(horizontal, hit));
+        var colors = S.Toolbar.Palette.Take(6).Concat(S.Toolbar.RecentColors.Where(c => !S.Toolbar.Palette.Contains(c)).Take(3)).ToList();
+        for (int i = 0; i < colors.Count; i++) gMask.Children.Add(Swatch(colors[i], hit, i < 6 ? $"색상 {i + 1}" : "최근 색상", i < 6 ? $"color{i + 1}" : null));
+
+        var gStyle = Group();
+        foreach (var (f, label) in new[] { (0.66, "가늘게"), (1.0, "보통"), (1.8, "굵게") })
+        {
+            var t = new ToggleButton { Width = hit, Height = hit, Style = (Style)FindResource("Tb.Toggle"), IsChecked = Math.Abs(_widthFactor - f) < 0.01 };
+            t.Content = new Border { Width = 18, Height = Math.Max(2, 3.5 * f), CornerRadius = new CornerRadius(2), Background = (Brush)FindResource("Tb.Icon") };
+            t.ToolTip = Tip("두께 " + label, null);
+            var factor = f;
+            t.Click += (_, _) => { _widthFactor = factor; foreach (var (b, ff) in _widthButtons) b.IsChecked = Math.Abs(ff - factor) < 0.01; _overlay.InvalidateVisual(); };
+            _widthButtons.Add((t, f));
+            gStyle.Children.Add(t);
+        }
+        _btnOutline = Flag("outline", "대비 외곽선(어두운·밝은 화면 모두에서 보이게)", S.Arrow.Outline, v =>
+        {
+            S.Arrow.Outline = v; S.Shape.Outline = v; S.Number.Outline = v; S.Text.Outline = v; S.Pen.Outline = v;
+            _host.Store.Save();
+            ShowToast(v ? "대비 외곽선 켬" : "대비 외곽선 끔", 1);
+        });
+        _btnAssist = Flag("assist", "도형 보정(손으로 그린 선·사각형·타원 정리)", S.Pen.ShapeAssist, v =>
+        {
+            S.Pen.ShapeAssist = v; _host.Store.Save();
+            ShowToast(v ? "도형 보정 켬 · 잘못 보정되면 실행 취소" : "도형 보정 끔", 1.4);
+        });
+        gStyle.Children.Add(_btnOutline);
+        gStyle.Children.Add(_btnAssist);
+        gStyle.Children.Add(Divider(horizontal, hit));
+        gStyle.Children.Add(_btnUndo = Act("undo", "실행 취소", "undo", Undo));
+        gStyle.Children.Add(_btnRedo = Act("redo", "다시 실행", "redo", Redo));
+        gStyle.Children.Add(Act("numberReset", "번호 초기화", "numberReset", ResetNumbers));
+        gStyle.Children.Add(Act("clear", "판서 전체 지우기", "clearAll", ClearAll));
+
+        var gScene = Group();
+        gScene.Children.Add(_btnPrev = Act("prev", "이전 장면", "previous", () => Navigate(-1)));
+        gScene.Children.Add(Act("recall", "최근 장면 목록 · 비교", "recallStrip", () => { if (_recallStrip != null) HideRecallStrip(); else ShowRecallStrip(); }));
+        gScene.Children.Add(_btnNext = Act("next", "다음 장면", "next", () => Navigate(+1)));
+        _btnKeep = Flag("keep", "이 장면 보관", _scene.Kept, _ => ToggleKeep());
+        _btnKeep.ToolTip = Tip("이 장면 보관", "keep");
+        gScene.Children.Add(_btnKeep);
+        gScene.Children.Add(Act("zoomReset", "원래 배율", "zoomReset", () => { ResetView(); ShowZoom(); }));
+        gScene.Children.Add(Divider(horizontal, hit));
+        gScene.Children.Add(Act("copy", "판서 포함 복사", "copy", CopyScene));
+        gScene.Children.Add(Act("save", "PNG 빠른 저장", "save", () => SaveScene(false)));
+        gScene.Children.Add(Act("camera", "원본(판서 없음) 별도 저장", null, () => SaveScene(true)));
+        gScene.Children.Add(Act("settings", "설정", null, () => { Finish(); _host.OpenSettings(); }));
+        _btnPin = Flag("keep", "도구 모음 고정", S.Toolbar.Pinned, v => { S.Toolbar.Pinned = v; _host.Store.Save(); ShowToast(v ? "도구 모음 고정" : "선택하면 숨김", 1); });
+        _btnPin.Content = Icons.Make("grip", icon);
+        gScene.Children.Add(_btnPin);
+        gScene.Children.Add(Act("close", "판서 종료 · 원래 화면으로", "exit", Finish));
+
+        var stack = new StackPanel { Orientation = horizontal ? Orientation.Vertical : Orientation.Horizontal };
+        foreach (var g in new[] { gTools, gMask, gStyle, gScene })
+        {
+            if (horizontal) g.MaxWidth = hit * 10 + 1; else g.MaxHeight = hit * 10 + 1;
+            if (stack.Children.Count > 0) stack.Children.Add(new Border
+            {
+                Background = (Brush)FindResource("Tb.Divider"),
+                Height = horizontal ? 1 : double.NaN, Width = horizontal ? double.NaN : 1,
+                Margin = horizontal ? new Thickness(4, 4, 4, 4) : new Thickness(4, 4, 4, 4),
+            });
+            stack.Children.Add(g);
+        }
+
+        _toolbar = ToolbarShell(stack);
+        _toolbar.Opacity = 1;
+        _toolbar.Visibility = Visibility.Collapsed;
+        // 빈 곳 드래그로 이동
+        Point? grab = null;
+        _toolbar.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource is Border or StackPanel or WrapPanel) { grab = e.GetPosition(_toolbar); _toolbar.CaptureMouse(); e.Handled = true; } };
+        _toolbar.MouseMove += (_, e) =>
+        {
+            if (grab is not { } g || e.LeftButton != MouseButtonState.Pressed) return;
+            var p = e.GetPosition(_root);
+            Canvas.SetLeft(_toolbar, Math.Clamp(p.X - g.X, 0, Math.Max(0, ActualWidth - _toolbar.ActualWidth)));
+            Canvas.SetTop(_toolbar, Math.Clamp(p.Y - g.Y, 0, Math.Max(0, ActualHeight - _toolbar.ActualHeight)));
+        };
+        _toolbar.MouseLeftButtonUp += (_, _) => { grab = null; _toolbar.ReleaseMouseCapture(); };
+        _toolbar.MouseRightButtonDown += (_, e) => e.Handled = true;
+        _ui.Children.Add(_toolbar);
+        foreach (var (k, b) in _toolButtons) b.IsChecked = k == _tool;
+        RefreshSwatches();
+        UpdateSceneButtons();
+    }
+
+    private UIElement Divider(bool horizontal, double hit) => new Border
+    {
+        Width = horizontal ? 1 : hit * 0.6, Height = horizontal ? hit * 0.6 : 1,
+        Background = (Brush)FindResource("Tb.Divider"), Margin = horizontal ? new Thickness(4, 0, 4, 0) : new Thickness(0, 4, 0, 4),
+        VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+    };
+
+    private object Tip(string label, string? action)
+    {
+        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        sp.Children.Add(new TextBlock { Text = label, Foreground = Brushes.White });
+        if (action != null && S.Hotkeys.Annotation.TryGetValue(action, out var g) && g != null)
+            sp.Children.Add(new Border
+            {
+                Margin = new Thickness(10, 0, 0, 0), Padding = new Thickness(6, 0, 6, 1), CornerRadius = new CornerRadius(4),
+                Background = new SolidColorBrush(Color.FromArgb(0x33, 255, 255, 255)),
+                Child = new TextBlock { Text = g, Foreground = new SolidColorBrush(Color.FromRgb(0xC8, 0xCC, 0xD4)), FontSize = 11.5 },
+            });
+        return sp;
+    }
+
+    private UIElement Swatch(string hex, double hit, string label, string? action)
+    {
+        var dot = new Border
+        {
+            Width = 18, Height = 18, CornerRadius = new CornerRadius(9),
+            Background = new SolidColorBrush(ColorUtil.ToColor(hex)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x66, 255, 255, 255)), BorderThickness = new Thickness(1),
+        };
+        var ring = new Border
+        {
+            Width = 28, Height = 28, CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(2),
+            BorderBrush = Brushes.Transparent, Child = dot,
+        };
+        var b = new Button { Width = hit, Height = hit, Style = (Style)FindResource("Tb.Action"), Content = ring, ToolTip = Tip(label + " " + hex, action) };
+        b.Click += (_, _) => { SetColor(hex); if (!S.Toolbar.Pinned) HideToolbar(); };
+        _swatches.Add((ring, hex));
+        return b;
+    }
+
+    private void RefreshSwatches()
+    {
+        foreach (var (ring, hex) in _swatches)
+            ring.BorderBrush = string.Equals(hex, _color, StringComparison.OrdinalIgnoreCase) ? (Brush)FindResource("Tb.Accent") : Brushes.Transparent;
+    }
+
+    private void UpdateSceneButtons()
+    {
+        var list = SceneList();
+        int i = list.IndexOf(_scene);
+        if (_btnPrev != null) _btnPrev.IsEnabled = i > 0;
+        if (_btnNext != null) _btnNext.IsEnabled = i < list.Count - 1;
+        if (_btnUndo != null) _btnUndo.IsEnabled = _scene.History.CanUndo;
+        if (_btnRedo != null) _btnRedo.IsEnabled = _scene.History.CanRedo;
+        if (_btnKeep != null) _btnKeep.IsChecked = _scene.Kept;
+    }
+
+    /// <summary>커서 옆에 도구 모음을 띄운다. 화면 밖으로 넘어가지 않게 위치를 조정한다.</summary>
+    private void ShowToolbar(Point? at)
+    {
+        if (_mode != FreezeMode.Annotate) return;
+        if (_toolbar == null) BuildToolbar();
+        var tb = _toolbar!;
+        tb.Visibility = Visibility.Visible;
+        tb.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var size = tb.DesiredSize;
+        Point p = at ?? new Point((ActualWidth - size.Width) / 2, 16);
+        if (at != null) p = new Point(p.X + 14, p.Y + 14);
+        double x = p.X, y = p.Y;
+        if (x + size.Width > ActualWidth - 8) x = (at?.X ?? x) - size.Width - 14;
+        if (y + size.Height > ActualHeight - 8) y = ActualHeight - size.Height - 8;
+        Canvas.SetLeft(tb, Math.Clamp(x, 8, Math.Max(8, ActualWidth - size.Width - 8)));
+        Canvas.SetTop(tb, Math.Clamp(y, 8, Math.Max(8, ActualHeight - size.Height - 8)));
+        UpdateSceneButtons();
+        tb.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(110)));
+    }
+
+    private void HideToolbar()
+    {
+        if (_toolbar != null) _toolbar.Visibility = Visibility.Collapsed;
+    }
+
+    // ───────────────────────── 최근 장면 띠 ─────────────────────────
+
+    private void ShowRecallStrip()
+    {
+        HideRecallStrip();
+        var list = SceneList();
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var s in list)
+        {
+            var scene = s;
+            double tw = 168, th = Math.Max(40, tw * s.PixelHeight / (double)s.PixelWidth);
+            th = Math.Min(th, 110);
+            var img = new Image { Source = s.Image, Width = tw, Height = th, Stretch = Stretch.UniformToFill };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            var thumbHost = new Grid { Width = tw, Height = th, ClipToBounds = true };
+            thumbHost.Children.Add(img);
+            if (s.HasAnnotations)
+                thumbHost.Children.Add(new Image { Source = Thumb(s, tw, th), Width = tw, Height = th, Stretch = Stretch.UniformToFill });
+            var check = new CheckBox
+            {
+                IsChecked = _compareSel.Contains(s), Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top, ToolTip = "비교할 장면으로 선택", Cursor = Cursors.Hand,
+            };
+            check.Click += (_, _) =>
+            {
+                if (check.IsChecked == true) { _compareSel.Add(scene); if (_compareSel.Count > 2) _compareSel.Remove(_compareSel.First(x => x != scene)); }
+                else _compareSel.Remove(scene);
+                ShowRecallStrip();
+            };
+            thumbHost.Children.Add(check);
+            var caption = new TextBlock
+            {
+                Text = $"{s.CapturedAt:HH:mm:ss}{(s.Kept ? " · 보관" : "")}{(s == _scene ? " · 지금" : "")}",
+                Foreground = new SolidColorBrush(Color.FromRgb(0xC8, 0xCC, 0xD4)), FontSize = 12, Margin = new Thickness(2, 5, 0, 0),
+            };
+            var card = new StackPanel();
+            card.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(2), ClipToBounds = true,
+                BorderBrush = s == _scene ? (Brush)FindResource("Tb.Accent") : new SolidColorBrush(Color.FromArgb(0x30, 255, 255, 255)),
+                Child = thumbHost,
+            });
+            card.Children.Add(caption);
+            var btn = new Button { Style = (Style)FindResource("Tb.Action"), Content = card, Margin = new Thickness(4), Padding = new Thickness(4) };
+            btn.Click += (_, e) => { if (e.OriginalSource is not CheckBox) SwitchTo(scene); };
+            row.Children.Add(btn);
+        }
+        var scroller = new ScrollViewer
+        {
+            Content = row, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            MaxWidth = Math.Max(300, ActualWidth - 80),
+        };
+        var header = new DockPanel { Margin = new Thickness(6, 2, 6, 6), LastChildFill = false };
+        header.Children.Add(new TextBlock
+        {
+            Text = $"최근 장면 {list.Count} · 판서가 생긴 장면과 보관한 장면만 남습니다",
+            Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+        });
+        var closeBtn = PillButton("close", "닫기", HideRecallStrip);
+        DockPanel.SetDock(closeBtn, Dock.Right);
+        var compareBtn = PillButton("compare", _compareSel.Count == 2 ? "전후 비교" : $"비교할 장면 2개 선택 ({_compareSel.Count}/2)", OpenCompare, primary: _compareSel.Count == 2);
+        compareBtn.IsEnabled = _compareSel.Count == 2;
+        DockPanel.SetDock(compareBtn, Dock.Right);
+        var clearBtn = PillButton("trash", "기록 비우기", () =>
+        {
+            foreach (var sc in _host.Recall.Scenes.ToList()) if (sc != _scene) _host.Recall.Remove(sc);
+            _compareSel.Clear(); ShowRecallStrip(); UpdateSceneButtons();
+            ShowToast("임시 기록을 비웠습니다(저장한 프로젝트는 그대로)", 1.6);
+        });
+        DockPanel.SetDock(clearBtn, Dock.Right);
+        header.Children.Add(closeBtn);
+        header.Children.Add(compareBtn);
+        header.Children.Add(clearBtn);
+        var panel = new StackPanel();
+        panel.Children.Add(header);
+        panel.Children.Add(scroller);
+        _recallStrip = ToolbarShell(panel);
+        _recallStrip.MouseRightButtonDown += (_, e) => e.Handled = true;
+        _ui.Children.Add(_recallStrip);
+        _recallStrip.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        Canvas.SetLeft(_recallStrip, Math.Max(8, (ActualWidth - Math.Min(_recallStrip.DesiredSize.Width, ActualWidth - 16)) / 2));
+        Canvas.SetTop(_recallStrip, Math.Max(8, ActualHeight - _recallStrip.DesiredSize.Height - 24));
+    }
+
+    private static BitmapSource Thumb(Scene s, double w, double h)
+    {
+        // 판서 레이어만 작게 그린다(원본은 공유 비트맵을 그대로 축소 표시).
+        var dv = new DrawingVisual();
+        double sc = Math.Max(w / s.PixelWidth, h / s.PixelHeight);
+        using (var dc = dv.RenderOpen())
+        {
+            dc.PushTransform(new ScaleTransform(sc, sc));
+            var st = s.State;
+            foreach (var m in st.Objects.Where(o => o.IsMask)) Renderer.DrawMask(dc, s.Image, m);
+            foreach (var a in st.Objects.Where(o => !o.IsMask && !o.IsShade)) Renderer.DrawAnnot(dc, a);
+            Renderer.DrawShades(dc, new Rect(0, 0, s.PixelWidth, s.PixelHeight), st.Objects.Where(o => o.IsShade).ToList());
+            dc.Pop();
+        }
+        var rtb = new RenderTargetBitmap((int)Math.Ceiling(s.PixelWidth * sc), (int)Math.Ceiling(s.PixelHeight * sc), 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(dv);
+        rtb.Freeze();
+        return rtb;
+    }
+
+    private void HideRecallStrip()
+    {
+        if (_recallStrip != null) _ui.Children.Remove(_recallStrip);
+        _recallStrip = null;
+    }
+
+    private void OpenCompare()
+    {
+        if (_compareSel.Count != 2) return;
+        var pair = SceneList().Where(_compareSel.Contains).ToList(); // 시간 순(왼쪽=이전)
+        _host.OnSceneLeft(_scene);
+        _closing = true;
+        Close();
+        _host.OpenCompare(pair[0], pair[1], _monitor, _returnTo);
+    }
+
+    // ───────────────────────── 알림 ─────────────────────────
+
+    public void ShowToast(string text, double seconds)
+    {
+        _toastText.Text = text;
+        _toast.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double w = ActualWidth > 0 ? ActualWidth : Width, h = ActualHeight > 0 ? ActualHeight : Height;
+        Canvas.SetLeft(_toast, (w - _toast.DesiredSize.Width) / 2);
+        Canvas.SetTop(_toast, h - _toast.DesiredSize.Height - 36);
+        _toast.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(90)));
+        _toastTimer?.Stop();
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer?.Stop();
+            _toast.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(260)));
+        };
+        _toastTimer.Start();
+    }
+
+    private void ShowBlackBanner()
+    {
+        HideBanner();
+        var text = new TextBlock
+        {
+            Text = "캡처한 화면이 검게 나왔습니다. 보호된 창(영상·보안 앱), 잠긴 화면이거나 접근할 수 없는 화면일 수 있습니다.\n" +
+                   "SCC는 보호를 우회하지 않습니다. 해당 앱의 자체 캡처 기능을 쓰거나, 다른 창 위에서 다시 호출해 보세요.",
+            Foreground = Brushes.White, FontSize = 13.5, MaxWidth = 720, Margin = new Thickness(10, 4, 6, 4),
+        };
+        var close = PillButton("close", "닫기", HideBanner);
+        var dp = new DockPanel();
+        DockPanel.SetDock(close, Dock.Right);
+        dp.Children.Add(close);
+        dp.Children.Add(text);
+        _banner = ToolbarShell(dp);
+        _banner.BorderBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0xC0, 0x48));
+        _ui.Children.Add(_banner);
+        _banner.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        Canvas.SetLeft(_banner, Math.Max(8, (Width - _banner.DesiredSize.Width) / 2));
+        Canvas.SetTop(_banner, 24);
+    }
+
+    private void HideBanner()
+    {
+        if (_banner != null) _ui.Children.Remove(_banner);
+        _banner = null;
+    }
+}

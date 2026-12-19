@@ -1,0 +1,11 @@
+# 빌드 산출물 — 로컬 보관 전용, 커밋하지 않는다
+bin/
+obj/
+artifacts/
+publish/
+TestResults/
+*.user
+*.suo
+.vs/
+.idea/
+*.swp

@@ -1,0 +1,340 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using HackNyang.SCC.Annotation;
+using HackNyang.SCC.Core;
+using HackNyang.SCC.Native;
+using HackNyang.SCC.Overlay;
+using HackNyang.SCC.Session;
+using HackNyang.SCC.Theme;
+
+namespace HackNyang.SCC.UI;
+
+/// <summary>
+/// 강의 세션(개인 프로젝트) 관리: 장면 미리보기·순서 변경·제목/설명/명령어/강사 메모·제외·판서 다시 편집·학생용 내보내기.
+/// </summary>
+public sealed class SessionWindow : Window
+{
+    private readonly AppController _app;
+    private readonly ListBox _projects = new();
+    private readonly ListBox _scenes = new();
+    private readonly ContentControl _detail = new();
+    private LectureSession? _project;
+    private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center };
+
+    public SessionWindow(AppController app, string? folder)
+    {
+        _app = app;
+        Title = "강의 세션 관리 — HackNyang SCC";
+        ThemeManager.StyleWindow(this);
+        Width = 1240; Height = 800; MinWidth = 980; MinHeight = 600;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+        var root = new Grid();
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
+        root.ColumnDefinitions.Add(new ColumnDefinition());
+
+        // 프로젝트 목록
+        var left = new DockPanel { Margin = new Thickness(0) };
+        left.SetResourceReference(BackgroundProperty, "Scc.Side");
+        var lh = new StackPanel { Margin = new Thickness(18, 18, 18, 10) };
+        var brand = new StackPanel { Orientation = Orientation.Horizontal };
+        brand.Children.Add(Ui.Mascot(34));
+        var bt = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        bt.Children.Add(new TextBlock { Text = "강의 세션", FontWeight = FontWeights.SemiBold, FontSize = 16 });
+        bt.Children.Add(Ui.Sub("개인 편집 프로젝트"));
+        brand.Children.Add(bt);
+        lh.Children.Add(brand);
+        var sessionBtn = _app.SessionActive
+            ? Ui.Button("세션 기록 종료", () => { _app.EndSession(); Reload(); }, icon: "session")
+            : Ui.Button("세션 기록 시작", () => { _app.StartSession(); Reload(); }, primary: true, icon: "session");
+        sessionBtn.Margin = new Thickness(0, 14, 0, 0);
+        sessionBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        lh.Children.Add(sessionBtn);
+        DockPanel.SetDock(lh, Dock.Top);
+        left.Children.Add(lh);
+        var openFolder = Ui.Button("프로젝트 폴더 열기", () => OpenInExplorer(_app.ProjectsRoot), icon: "folder");
+        openFolder.Margin = new Thickness(18, 8, 18, 18);
+        DockPanel.SetDock(openFolder, Dock.Bottom);
+        left.Children.Add(openFolder);
+        _projects.Background = Brushes.Transparent; _projects.BorderThickness = new Thickness(0);
+        _projects.Margin = new Thickness(10, 0, 10, 0);
+        _projects.ItemContainerStyle = Ui.St("Scc.ListItem");
+        ScrollViewer.SetHorizontalScrollBarVisibility(_projects, ScrollBarVisibility.Disabled);
+        _projects.SelectionChanged += (_, _) => { if (_projects.SelectedItem is ListBoxItem { Tag: string f }) LoadProject(f); };
+        left.Children.Add(_projects);
+        root.Children.Add(left);
+
+        // 장면 목록
+        var mid = new DockPanel { Margin = new Thickness(14, 18, 8, 14) };
+        var mh = new DockPanel { Margin = new Thickness(4, 0, 4, 10) };
+        var mt = new TextBlock { Text = "장면", FontWeight = FontWeights.SemiBold, FontSize = 16, VerticalAlignment = VerticalAlignment.Center };
+        mh.Children.Add(mt);
+        DockPanel.SetDock(mh, Dock.Top);
+        mid.Children.Add(mh);
+        var order = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 10, 0, 0) };
+        order.Children.Add(Ui.Button("위로", () => Move(-1), icon: "up"));
+        order.Children.Add(Ui.Button("아래로", () => Move(1), icon: "down"));
+        DockPanel.SetDock(order, Dock.Bottom);
+        mid.Children.Add(order);
+        _scenes.Background = Brushes.Transparent; _scenes.BorderThickness = new Thickness(0);
+        _scenes.ItemContainerStyle = Ui.St("Scc.ListItem");
+        ScrollViewer.SetHorizontalScrollBarVisibility(_scenes, ScrollBarVisibility.Disabled);
+        _scenes.SelectionChanged += (_, _) => ShowDetail();
+        mid.Children.Add(_scenes);
+        Grid.SetColumn(mid, 1);
+        root.Children.Add(mid);
+
+        // 상세
+        var right = new DockPanel { Margin = new Thickness(8, 18, 22, 14) };
+        var exportBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
+        exportBar.Children.Add(Ui.Button("학생용 내보내기 (Markdown + HTML)", () => Export(true, true), primary: true, icon: "export"));
+        exportBar.Children.Add(Ui.Button("Markdown만", () => Export(true, false)));
+        exportBar.Children.Add(Ui.Button("HTML만", () => Export(false, true)));
+        exportBar.Children.Add(_status);
+        DockPanel.SetDock(exportBar, Dock.Bottom);
+        right.Children.Add(exportBar);
+        right.Children.Add(new ScrollViewer { Content = _detail, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Grid.SetColumn(right, 2);
+        root.Children.Add(right);
+
+        Content = root;
+        Reload(folder);
+        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
+        Closing += (_, _) => SaveCurrent();
+    }
+
+    private void Reload(string? select = null)
+    {
+        _projects.Items.Clear();
+        var active = _app.Session?.Folder;
+        var folders = LectureSession.ListProjects(_app.ProjectsRoot);
+        if (active != null && !folders.Contains(active)) folders.Insert(0, active);
+        foreach (var f in folders)
+        {
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock { Text = Path.GetFileName(f), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap });
+            sp.Children.Add(Ui.Sub(f == active ? "● 지금 기록 중" : Directory.GetLastWriteTime(f).ToString("yyyy-MM-dd HH:mm")));
+            _projects.Items.Add(new ListBoxItem { Content = sp, Tag = f });
+        }
+        if (_projects.Items.Count == 0)
+        {
+            _detail.Content = Empty("아직 강의 세션이 없습니다",
+                "[세션 기록 시작]을 누르면 판서한 장면이 개인 프로젝트에 저장됩니다.\n모든 클릭을 자동으로 캡처하지 않습니다. 판서가 생긴 화면만 하나의 장면이 됩니다.");
+            _scenes.Items.Clear();
+            return;
+        }
+        var target = select ?? active ?? folders[0];
+        _projects.SelectedItem = _projects.Items.Cast<ListBoxItem>().FirstOrDefault(i => (string)i.Tag == target) ?? _projects.Items[0];
+    }
+
+    private void LoadProject(string folder)
+    {
+        SaveCurrent();
+        try
+        {
+            _project = _app.Session != null && _app.Session.Folder == folder ? _app.Session : LectureSession.Open(folder);
+        }
+        catch (Exception ex)
+        {
+            _detail.Content = Empty("프로젝트를 열지 못했습니다", ex.Message);
+            return;
+        }
+        RefreshScenes();
+        if (_scenes.Items.Count > 0) _scenes.SelectedIndex = 0;
+        else _detail.Content = Empty("장면이 없습니다", "세션 기록 중 판서를 하면 그 화면이 장면으로 추가됩니다.");
+    }
+
+    private void RefreshScenes(Scene? select = null)
+    {
+        _scenes.Items.Clear();
+        if (_project == null) return;
+        int i = 0;
+        foreach (var s in _project.Scenes)
+        {
+            i++;
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            var thumb = new Border { CornerRadius = new CornerRadius(6), ClipToBounds = true, Height = 62, Child = new Image { Source = Thumbnail(s, 200), Stretch = Stretch.UniformToFill } };
+            g.Children.Add(thumb);
+            var sp = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new TextBlock { Text = $"{i}. {(string.IsNullOrWhiteSpace(s.Title) ? "제목 없음" : s.Title)}", FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap });
+            sp.Children.Add(Ui.Sub($"{s.CapturedAt:HH:mm:ss} · 판서 {s.State.Objects.Count}{(s.HasMasks ? " · 가리기" : "")}"));
+            if (s.Excluded) sp.Children.Add(new TextBlock { Text = "내보내기 제외", FontSize = 12, Foreground = Ui.Res("Scc.Warn") });
+            Grid.SetColumn(sp, 1);
+            g.Children.Add(sp);
+            g.Opacity = s.Excluded ? 0.55 : 1;
+            _scenes.Items.Add(new ListBoxItem { Content = g, Tag = s });
+        }
+        if (select != null) _scenes.SelectedItem = _scenes.Items.Cast<ListBoxItem>().FirstOrDefault(x => x.Tag == select);
+    }
+
+    private static BitmapSource Thumbnail(Scene s, int width)
+    {
+        var flat = Renderer.Flatten(s.Image, s.State);
+        double scale = width / (double)flat.PixelWidth;
+        var t = new TransformedBitmap(flat, new ScaleTransform(scale, scale));
+        t.Freeze();
+        return t;
+    }
+
+    private Scene? Selected => (_scenes.SelectedItem as ListBoxItem)?.Tag as Scene;
+
+    private void ShowDetail()
+    {
+        var s = Selected;
+        if (s == null) return;
+        var sp = new StackPanel();
+        var img = new Image { Source = Renderer.Flatten(s.Image, s.State), Stretch = Stretch.Uniform, MaxHeight = 380 };
+        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        var frame = new Border { CornerRadius = new CornerRadius(12), ClipToBounds = true, Child = img, Margin = new Thickness(0, 0, 0, 12) };
+        frame.SetResourceReference(Border.BackgroundProperty, "Scc.Canvas");
+        sp.Children.Add(frame);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+        actions.Children.Add(Ui.Button("판서 다시 편집", () => EditScene(s), icon: "pen"));
+        actions.Children.Add(Ui.Button("판서 포함 복사", () => { _app.CopyImage(Renderer.Flatten(s.Image, s.State), out _); _status.Text = "복사했습니다."; }, icon: "copy"));
+        sp.Children.Add(actions);
+
+        TextBox Field(string label, string? hint, string value, Action<string> set, bool multi = false, bool mono = false)
+        {
+            sp.Children.Add(Ui.H2(label));
+            if (hint != null) { var h = Ui.Sub(hint); h.Margin = new Thickness(0, -4, 0, 6); sp.Children.Add(h); }
+            var tb = new TextBox
+            {
+                Text = value, Style = Ui.St("Scc.TextBox"), AcceptsReturn = multi, TextWrapping = mono ? TextWrapping.NoWrap : TextWrapping.Wrap,
+                MinHeight = multi ? 74 : 34, VerticalContentAlignment = multi ? VerticalAlignment.Top : VerticalAlignment.Center,
+                HorizontalScrollBarVisibility = mono ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled,
+            };
+            if (mono) tb.FontFamily = new FontFamily("Cascadia Mono, Consolas, D2Coding");
+            tb.TextChanged += (_, _) => { set(tb.Text); s.Dirty = true; };
+            tb.LostFocus += (_, _) => SaveScene(s);
+            sp.Children.Add(tb);
+            return tb;
+        }
+        Field("제목", null, s.Title, v => s.Title = v);
+        Field("설명", "학생용 교재에 표시됩니다.", s.Description, v => s.Description = v, multi: true);
+        Field("명령어", "직접 입력하거나 붙여넣은 텍스트만 사용합니다(이미지에서 추측하지 않음). 교재에서 복사 버튼이 생깁니다.", s.Command, v => s.Command = v, multi: true, mono: true);
+        Field("강사용 메모", "학생용 출력에는 절대 들어가지 않습니다.", s.Notes, v => s.Notes = v, multi: true);
+        var ex = Ui.Row("학생용 내보내기에서 제외", null, Ui.Switch(s.Excluded, v => { s.Excluded = v; s.Dirty = true; SaveScene(s); RefreshScenes(s); }));
+        ex.Margin = new Thickness(0, 14, 0, 0);
+        sp.Children.Add(ex);
+        if (s.HasMasks)
+        {
+            var warn = Ui.Sub("가리기가 있는 장면입니다. 학생용 출력의 모든 이미지는 첫 프레임부터 가린 배경을 사용합니다.");
+            warn.Foreground = Ui.Res("Scc.Warn");
+            sp.Children.Add(warn);
+        }
+        _detail.Content = sp;
+    }
+
+    private void SaveScene(Scene s)
+    {
+        if (_project == null || !s.Dirty) return;
+        try { _project.SaveScene(s); _status.Text = "저장됨"; }
+        catch (Exception ex) { _status.Text = "저장 실패: " + ex.Message; }
+    }
+
+    private void SaveCurrent()
+    {
+        if (_project == null) return;
+        foreach (var s in _project.Scenes.Where(x => x.Dirty)) SaveScene(s);
+    }
+
+    private void Move(int dir)
+    {
+        var s = Selected;
+        if (s == null || _project == null) return;
+        var list = _project.Scenes.ToList();
+        int i = list.IndexOf(s), j = i + dir;
+        if (j < 0 || j >= list.Count) return;
+        (list[i], list[j]) = (list[j], list[i]);
+        try { _project.Reorder(list); } catch (Exception ex) { _status.Text = "순서 저장 실패: " + ex.Message; }
+        RefreshScenes(s);
+    }
+
+    private void EditScene(Scene s)
+    {
+        var monitor = Monitors.AtCursor();
+        var w = new FreezeWindow(_app, monitor, s, FreezeMode.Annotate, IntPtr.Zero);
+        w.Finished += _ =>
+        {
+            s.Dirty = true;
+            SaveScene(s);
+            RefreshScenes(s);
+            ShowDetail();
+            Activate();
+        };
+        w.Show();
+    }
+
+    private void Export(bool md, bool html)
+    {
+        if (_project == null) return;
+        SaveCurrent();
+        var scenes = _project.Scenes.Where(s => !s.Excluded).ToList();
+        if (scenes.Count == 0) { _status.Text = "내보낼 장면이 없습니다(모두 제외됨)."; return; }
+        var dlg = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "학생용 폴더를 만들 위치",
+            InitialDirectory = Directory.Exists(AppInfo.DefaultExportsFolder) ? AppInfo.DefaultExportsFolder : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+        };
+        Directory.CreateDirectory(AppInfo.DefaultExportsFolder);
+        dlg.InitialDirectory = AppInfo.DefaultExportsFolder;
+        if (dlg.ShowDialog(this) != true) return;
+        // 원본 프로젝트 폴더 안에는 만들지 않는다.
+        if (Path.GetFullPath(dlg.FolderName).StartsWith(Path.GetFullPath(_project.Folder), StringComparison.OrdinalIgnoreCase))
+        {
+            _status.Text = "프로젝트 폴더 밖의 위치를 고르세요.";
+            return;
+        }
+        try
+        {
+            var name = FileNaming.Sanitize($"{_project.Doc.Name}_학생용_{DateTime.Now:yyyyMMdd_HHmm}");
+            var result = Exporter.ExportStudent(_project.Doc.Name, scenes, Path.Combine(dlg.FolderName, name), md, html);
+            _status.Text = $"내보냄: 장면 {result.Scenes}, 이미지 {result.Images}";
+            int r = SccDialog.Show("학생용 교재를 만들었습니다",
+                $"{result.Folder}\n\n장면 {result.Scenes}개 · 이미지 {result.Images}장\n강사 메모·가리기 전 원본·편집용 데이터는 넣지 않았습니다.",
+                html ? new[] { "폴더 열기", "HTML 열기", "닫기" } : new[] { "폴더 열기", "닫기" });
+            if (r == 0) OpenInExplorer(result.Folder);
+            else if (r == 1 && html) Process.Start(new ProcessStartInfo(Path.Combine(result.Folder, "index.html")) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "내보내기 실패: " + ex.Message;
+            Log.Error("내보내기 실패", ex);
+        }
+    }
+
+    private static UIElement Empty(string title, string text)
+    {
+        var sp = new StackPanel { Margin = new Thickness(10, 60, 10, 10), HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 460 };
+        var m = Ui.Mascot(72);
+        m.Opacity = 0.9;
+        sp.Children.Add(m);
+        var t = Ui.H1(title); t.FontSize = 18; t.TextAlignment = TextAlignment.Center; t.Margin = new Thickness(0, 14, 0, 6);
+        sp.Children.Add(t);
+        var d = Ui.Sub(text, 13.5); d.TextAlignment = TextAlignment.Center;
+        sp.Children.Add(d);
+        return sp;
+    }
+
+    public static void OpenInExplorer(string folder)
+    {
+        try
+        {
+            Directory.CreateDirectory(folder);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex) { Log.Error("탐색기 열기 실패", ex); }
+    }
+}

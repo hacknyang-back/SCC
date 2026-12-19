@@ -1,0 +1,497 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using HackNyang.SCC.Annotation;
+using HackNyang.SCC.Capture;
+using HackNyang.SCC.Core;
+using HackNyang.SCC.Live;
+using HackNyang.SCC.Native;
+using HackNyang.SCC.Overlay;
+using HackNyang.SCC.Session;
+using HackNyang.SCC.Theme;
+using HackNyang.SCC.UI;
+
+namespace HackNyang.SCC;
+
+/// <summary>트레이·전역 단축키·화면 취득·판서 창·장면 보관·출력을 잇는 앱 중심.</summary>
+public sealed class AppController : IAppHost, IAppHostLive, IDisposable
+{
+    private readonly Application _app;
+    public SettingsStore Store { get; } = new();
+    public AppSettings Settings => Store.Current;
+    public RecallStore Recall { get; } = new();
+    public LectureSession? Session { get; private set; }
+    public bool SessionActive => Session != null;
+
+    private TrayIcon? _tray;
+    private GlobalHotkeyManager? _hotkeys;
+    private FreezeWindow? _freeze;
+    private LiveOverlay? _live;
+    private SettingsWindow? _settingsWindow;
+    private SessionWindow? _sessionWindow;
+    private Window? _menuHost;
+    private bool _busy;
+    private readonly Dictionary<Scene, string> _autoSaved = new();
+    private readonly Dictionary<string, string> _hotkeyErrors = new();
+
+    public AppController(Application app) { _app = app; }
+
+    // ───────────────────────── 시작·종료 ─────────────────────────
+
+    public void Start()
+    {
+        Store.Load();
+        ThemeManager.Apply(_app, Settings.Appearance.Theme);
+        ApplyRecallLimits();
+        Store.Changed += _ => { ApplyRecallLimits(); };
+
+        _tray = new TrayIcon(Icons.MascotBitmap(32), $"{AppInfo.ProductName} {AppInfo.Version}");
+        _tray.LeftClick += () => Dispatch(Freeze);
+        _tray.RightClick += () => Dispatch(ShowTrayMenu);
+
+        _hotkeys = new GlobalHotkeyManager();
+        _hotkeys.Pressed += name => Dispatch(() => OnGlobalHotkey(name));
+        RegisterGlobalHotkeys(showProblems: true);
+
+        if (Store.RecoveredCorruptCopy != null)
+            _tray.Balloon("설정 파일을 복구했습니다",
+                $"손상된 settings.json 을 보존하고 기본값으로 시작했습니다.\n보존 파일: {Path.GetFileName(Store.RecoveredCorruptCopy)}", warning: true);
+        else if (Store.ReadOnlyNewerSchema)
+            _tray.Balloon("설정을 읽기 전용으로 열었습니다", "더 새 버전의 SCC 가 만든 설정이라 이 버전에서는 저장하지 않습니다.", warning: true);
+
+        if (Settings.Session.StartOnLaunch) StartSession();
+
+        if (!Settings.General.FirstRunDone) Dispatch(ShowWelcome);
+        Log.Info($"시작 {AppInfo.Version}");
+    }
+
+    private void ApplyRecallLimits()
+    {
+        Recall.Enabled = Settings.Recall.Enabled;
+        Recall.MaxScenes = Settings.Recall.MaxScenes;
+        Recall.CacheBytes = Settings.Recall.CacheMiB * 1024L * 1024;
+        Recall.Trim(_freeze?.CurrentScene);
+    }
+
+    public void RegisterGlobalHotkeys(bool showProblems)
+    {
+        if (_hotkeys == null) return;
+        _hotkeyErrors.Clear();
+        var g = Settings.Hotkeys.Global;
+        foreach (var (name, value) in new[] { ("freeze", g.Freeze), ("region", g.Region), ("live", g.Live), ("recall", g.Recall) })
+        {
+            if (!_hotkeys.TrySet(name, value, out var err) && err != null) _hotkeyErrors[name] = err;
+        }
+        UpdateTrayTip();
+        if (showProblems && _hotkeyErrors.TryGetValue("freeze", out var ferr))
+        {
+            Dispatch(() =>
+            {
+                int r = SccDialog.Show("호출 키를 등록하지 못했습니다",
+                    $"{ferr}\n\n트레이의 Snap 아이콘을 클릭해도 정지 판서를 바로 쓸 수 있습니다.\n다른 키로 바꾸려면 [단축키 변경]을 누르세요.",
+                    new[] { "단축키 변경", "트레이로 계속" }, 0, warning: true);
+                if (r == 0) OpenSettings("hotkeys");
+            });
+        }
+    }
+
+    public string? HotkeyError(string name) => _hotkeyErrors.TryGetValue(name, out var e) ? e : null;
+
+    /// <summary>설정 창에서 전역 키를 바꿀 때: 성공해야만 설정에 반영(실패 시 기존 키 유지).</summary>
+    public bool TryChangeGlobalHotkey(string name, string? gesture, out string? error)
+    {
+        error = null;
+        if (_hotkeys == null) return false;
+        if (!_hotkeys.TrySet(name, gesture, out error)) return false;
+        _hotkeyErrors.Remove(name);
+        UpdateTrayTip();
+        return true;
+    }
+
+    private void UpdateTrayTip()
+    {
+        var f = Settings.Hotkeys.Global.Freeze;
+        bool ok = f != null && !_hotkeyErrors.ContainsKey("freeze");
+        _tray?.SetTip($"{AppInfo.ProductName} {AppInfo.Version}\n{(ok ? "정지 판서: " + f : "정지 판서: 트레이 클릭")}{(Session != null ? "\n● 강의 세션 기록 중" : "")}");
+    }
+
+    private void OnGlobalHotkey(string name)
+    {
+        switch (name)
+        {
+            case "freeze": Freeze(); break;
+            case "region": Region(); break;
+            case "live": ToggleLive(); break;
+            case "recall": OpenRecall(); break;
+        }
+    }
+
+    private void Dispatch(Action a) => _app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+    {
+        try { a(); }
+        catch (Exception ex)
+        {
+            Log.Error("동작 실패", ex);
+            _tray?.Balloon("SCC 오류", ex.Message, warning: true);
+        }
+    }));
+
+    public void Exit()
+    {
+        try
+        {
+            _freeze?.Finish();
+            _live?.Stop();
+            EndSession();
+            if (Settings.Recall.ClearOnExit) Recall.Clear();
+        }
+        catch (Exception ex) { Log.Error("종료 정리 실패", ex); }
+        Dispose();
+        _app.Shutdown();
+    }
+
+    public void Dispose()
+    {
+        _hotkeys?.Dispose(); _hotkeys = null; // 종료 시 등록 키 해제
+        _tray?.Dispose(); _tray = null;
+    }
+
+    // ───────────────────────── 캡처 진입 ─────────────────────────
+
+    private bool CanStartCapture()
+    {
+        if (_busy) return false;
+        if (_freeze != null)
+        {
+            // 이미 판서 중이면 그 창을 앞으로.
+            NativeMethods.ForceForeground(new WindowInteropHelper(_freeze).Handle);
+            _freeze.Activate();
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>마우스가 있는 모니터를 한 번 캡처해 같은 자리에 정지 화면과 빨간펜을 띄운다.</summary>
+    public void Freeze() => StartCapture(FreezeMode.Annotate, "monitor");
+    public void Region() => StartCapture(FreezeMode.Region, "monitor");
+    public void WindowCapture() => StartCapture(FreezeMode.Window, "monitor");
+    public void VirtualCapture() => StartCapture(FreezeMode.Annotate, "virtual");
+
+    private async void StartCapture(FreezeMode mode, string source, int delayMs = 0)
+    {
+        if (!CanStartCapture()) return;
+        _busy = true;
+        try
+        {
+            var returnTo = NativeMethods.GetForegroundWindow();
+            if (delayMs > 0) await Task.Delay(delayMs); // 트레이 메뉴가 사라질 시간
+            var monitor = Monitors.AtCursor();
+            List<WindowEnumerator.WindowItem>? windows = null;
+            if (mode == FreezeMode.Window)
+                windows = WindowEnumerator.VisibleTopLevel(OwnWindows()).Where(w => Intersects(w.Bounds, monitor.Bounds)).ToList();
+            CaptureResult cap;
+            try
+            {
+                cap = source == "virtual" ? ScreenCapturer.CaptureVirtualScreen() : ScreenCapturer.CaptureMonitor(monitor);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("캡처 실패", ex);
+                SccDialog.Show("화면을 캡처하지 못했습니다",
+                    ex.Message + "\n\nSCC는 보호된 화면을 우회하지 않습니다. 잠금 화면·관리자 권한 창·보안 앱 위에서는 캡처가 막힐 수 있습니다." +
+                    "\n해당 앱의 자체 캡처 기능을 쓰거나 창을 바꾼 뒤 다시 시도하세요.", new[] { "확인" });
+                return;
+            }
+            var scene = Recall.CreateScene(cap);
+            OpenFreeze(scene, monitor, mode, returnTo, windows);
+        }
+        finally { _busy = false; }
+    }
+
+    private static bool Intersects(Int32Rect a, Int32Rect b) =>
+        a.X < b.X + b.Width && b.X < a.X + a.Width && a.Y < b.Y + b.Height && b.Y < a.Y + a.Height;
+
+    private IEnumerable<IntPtr> OwnWindows()
+    {
+        foreach (Window w in _app.Windows) yield return new WindowInteropHelper(w).Handle;
+        if (_tray != null) yield return _tray.Handle;
+    }
+
+    private void OpenFreeze(Scene scene, MonitorInfo monitor, FreezeMode mode, IntPtr returnTo, List<WindowEnumerator.WindowItem>? windows = null)
+    {
+        var w = new FreezeWindow(this, monitor, scene, mode, returnTo, windows);
+        _freeze = w;
+        w.Finished += f => { if (_freeze == f) _freeze = null; CompactMemory(); };
+        w.Show();
+    }
+
+    /// <summary>판서 없이 Recall 의 최근 장면을 연다(새 캡처를 만들지 않는다).</summary>
+    public void OpenRecall()
+    {
+        if (!CanStartCapture()) return;
+        var last = Recall.Scenes.LastOrDefault();
+        if (last == null)
+        {
+            _tray?.Balloon("최근 장면이 없습니다", "판서한 장면이나 보관한 장면이 여기에 남습니다.");
+            return;
+        }
+        OpenFreeze(last, Monitors.AtCursor(), FreezeMode.Annotate, NativeMethods.GetForegroundWindow());
+    }
+
+    public void AnnotateCapture(BitmapSource image, MonitorInfo monitor, IntPtr returnTo, string source)
+    {
+        var cap = new CaptureResult { Image = image, ScreenRect = new Int32Rect(0, 0, image.PixelWidth, image.PixelHeight), CapturedAt = DateTime.Now, Source = source };
+        var scene = Recall.CreateScene(cap);
+        _app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => OpenFreeze(scene, monitor, FreezeMode.Annotate, returnTo)));
+    }
+
+    private static void CompactMemory()
+    {
+        // 큰 비트맵을 놓은 뒤 유휴 메모리를 돌려준다.
+        GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+    }
+
+    // ───────────────────────── IAppHost ─────────────────────────
+
+    public void OnSceneChanged(Scene scene)
+    {
+        Recall.Offer(scene, scene);
+        if (Session != null && Settings.Session.RecordOnFirstStroke && (scene.HasAnnotations || scene.Kept) && !Session.Contains(scene))
+        {
+            try { Session.Track(scene); }
+            catch (Exception ex) { _freeze?.ShowToast("세션 저장 실패: " + ex.Message, 3); }
+        }
+    }
+
+    public void OnSceneLeft(Scene scene)
+    {
+        Recall.Offer(scene, scene);
+        if (Session != null && Session.Contains(scene) && scene.Dirty)
+        {
+            try { Session.SaveScene(scene); } catch (Exception ex) { Log.Error("세션 장면 저장 실패", ex); }
+        }
+        if (Settings.Save.AutoSave && scene.HasAnnotations)
+        {
+            try
+            {
+                var bmp = Renderer.Flatten(scene.Image, scene.State);
+                if (_autoSaved.TryGetValue(scene, out var path) && File.Exists(path)) SceneSerializer.SavePng(bmp, path);
+                else if (SaveImage(bmp, false, out _) is { } p) _autoSaved[scene] = p;
+            }
+            catch (Exception ex) { Log.Error("자동 저장 실패", ex); }
+        }
+    }
+
+    public bool CopyImage(BitmapSource bmp, out string? error)
+    {
+        error = null;
+        for (int i = 0; i < 6; i++)
+        {
+            try
+            {
+                Clipboard.SetImage(bmp);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "클립보드를 다른 프로그램이 사용 중입니다. (" + ex.Message + ")";
+                Thread.Sleep(60);
+            }
+        }
+        return false;
+    }
+
+    public string SaveFolder => string.IsNullOrWhiteSpace(Settings.Save.Folder) ? AppInfo.DefaultPicturesFolder : Settings.Save.Folder!;
+
+    public string? SaveImage(BitmapSource bmp, bool original, out string? error)
+    {
+        error = null;
+        try
+        {
+            var folder = original ? Path.Combine(SaveFolder, "원본(공유 금지)") : SaveFolder;
+            Directory.CreateDirectory(folder);
+            var path = FileNaming.NextPath(folder, Settings.Save.Pattern + (original ? "_original" : ""), ".png", DateTime.Now);
+            SceneSerializer.SavePng(bmp, path);
+            Log.Info("저장 " + path);
+            return path;
+        }
+        catch (Exception ex)
+        {
+            error = ex is UnauthorizedAccessException or IOException
+                ? $"'{SaveFolder}' 에 쓸 수 없습니다. 설정 > 기록·저장에서 다른 폴더를 고르세요. ({ex.Message})"
+                : ex.Message;
+            Log.Error("저장 실패", ex);
+            return null;
+        }
+    }
+
+    public void RememberRecentColor(string hex)
+    {
+        var t = Settings.Toolbar;
+        if (t.Palette.Contains(hex, StringComparer.OrdinalIgnoreCase)) return;
+        t.RecentColors.RemoveAll(c => string.Equals(c, hex, StringComparison.OrdinalIgnoreCase));
+        t.RecentColors.Insert(0, hex);
+        if (t.RecentColors.Count > 6) t.RecentColors.RemoveRange(6, t.RecentColors.Count - 6);
+        Store.Save();
+    }
+
+    public void OpenSettings(string? page = null)
+    {
+        if (_settingsWindow == null)
+        {
+            _settingsWindow = new SettingsWindow(this, page);
+            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+            _settingsWindow.Show();
+        }
+        else _settingsWindow.ShowPage(page);
+        _settingsWindow.Activate();
+    }
+
+    public void OpenCompare(Scene left, Scene right, MonitorInfo monitor, IntPtr returnTo)
+    {
+        var w = new CompareWindow(this, left, right, monitor, returnTo);
+        w.Show();
+    }
+
+    // ───────────────────────── 실시간 판서 ─────────────────────────
+
+    public void ToggleLive()
+    {
+        if (_live != null) { _live.Stop(); return; }
+        if (_freeze != null) _freeze.Finish();
+        _live = new LiveOverlay(this, Monitors.AtCursor());
+        _live.Stopped += () => { _live = null; CompactMemory(); };
+        _live.Start();
+    }
+
+    public bool LiveActive => _live != null;
+
+    // ───────────────────────── 강의 세션 ─────────────────────────
+
+    public string ProjectsRoot => string.IsNullOrWhiteSpace(Settings.Session.ProjectsFolder) ? AppInfo.DefaultProjectsFolder : Settings.Session.ProjectsFolder!;
+
+    public void StartSession()
+    {
+        if (Session != null) return;
+        try
+        {
+            Session = LectureSession.Create(ProjectsRoot);
+            UpdateTrayTip();
+            _tray?.Balloon("강의 세션 기록 시작", $"판서한 장면이 '{Session.Doc.Name}' 프로젝트에 저장됩니다.");
+        }
+        catch (Exception ex)
+        {
+            SccDialog.Show("세션을 시작하지 못했습니다", ex.Message, new[] { "확인" });
+        }
+    }
+
+    public void EndSession()
+    {
+        if (Session == null) return;
+        var s = Session;
+        Session = null;
+        try { s.End(); } catch (Exception ex) { Log.Error("세션 종료 저장 실패", ex); }
+        UpdateTrayTip();
+        _tray?.Balloon("강의 세션 종료", $"장면 {s.Scenes.Count}개를 저장했습니다. 트레이 > 강의 세션 관리에서 정리·내보내기 할 수 있습니다.");
+    }
+
+    public void OpenSessionManager(string? folder = null)
+    {
+        if (_sessionWindow == null)
+        {
+            _sessionWindow = new SessionWindow(this, folder);
+            _sessionWindow.Closed += (_, _) => _sessionWindow = null;
+            _sessionWindow.Show();
+        }
+        _sessionWindow.Activate();
+    }
+
+    // ───────────────────────── 첫 실행 ─────────────────────────
+
+    private void ShowWelcome()
+    {
+        var w = new WelcomeWindow(this);
+        w.ShowDialog();
+        Settings.General.FirstRunDone = true;
+        Store.Save();
+    }
+
+    // ───────────────────────── 트레이 메뉴 ─────────────────────────
+
+    private void ShowTrayMenu()
+    {
+        _menuHost ??= CreateMenuHost();
+        var menu = new ContextMenu { Style = Ui.St("Scc.Menu"), Placement = PlacementMode.MousePoint, PlacementTarget = _menuHost };
+        MenuItem Item(string icon, string text, Action act, string? gesture = null, bool enabled = true)
+        {
+            var mi = new MenuItem
+            {
+                Header = text, Style = Ui.St("Scc.MenuItem"), InputGestureText = gesture ?? "", IsEnabled = enabled,
+                Icon = new ContentControl { Content = Icons.Make(icon, 16, 1.8), Foreground = new SolidColorBrush(Color.FromRgb(0xE8, 0xEA, 0xF0)) },
+            };
+            mi.Click += (_, _) => Dispatch(act);
+            return mi;
+        }
+        Separator Sep() => new() { Style = Ui.St("Scc.MenuSeparator") };
+        var g = Settings.Hotkeys.Global;
+
+        // 머리말
+        var header = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 6, 8, 8) };
+        header.Children.Add(Ui.Mascot(30));
+        var title = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        title.Children.Add(new TextBlock { Text = "HackNyang SCC", Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, FontSize = 14 });
+        title.Children.Add(new TextBlock { Text = $"Snap · {AppInfo.Version}{(Session != null ? "  ● 세션 기록 중" : "")}", Foreground = new SolidColorBrush(Color.FromRgb(0x8D, 0x93, 0xA0)), FontSize = 11.5 });
+        header.Children.Add(title);
+        menu.Items.Add(new MenuItem { Header = header, IsEnabled = false, Style = null, Template = HeaderTemplate() });
+
+        menu.Items.Add(Item("pen", "정지 판서", () => StartCapture(FreezeMode.Annotate, "monitor", 160), HotkeyError("freeze") == null ? g.Freeze : "트레이 클릭"));
+        menu.Items.Add(Item("regionCopy", "영역 캡처", () => StartCapture(FreezeMode.Region, "monitor", 160), g.Region));
+        menu.Items.Add(Item("window", "창 선택 캡처", () => StartCapture(FreezeMode.Window, "monitor", 160)));
+        menu.Items.Add(Item("monitor", "이 모니터 캡처", () => StartCapture(FreezeMode.Annotate, "monitor", 160)));
+        menu.Items.Add(Item("screens", "전체 화면(모든 모니터) 캡처", () => StartCapture(FreezeMode.Annotate, "virtual", 160)));
+        menu.Items.Add(Sep());
+        menu.Items.Add(Item("recall", $"최근 장면 ({Recall.Scenes.Count})", OpenRecall, g.Recall, Recall.Scenes.Count > 0));
+        menu.Items.Add(Item("laser", LiveActive ? "실시간 판서 끝내기" : "실시간 판서·포인터", ToggleLive, g.Live));
+        menu.Items.Add(Sep());
+        menu.Items.Add(Session == null
+            ? Item("session", "강의 세션 기록 시작", StartSession)
+            : Item("session", "강의 세션 기록 종료", EndSession));
+        menu.Items.Add(Item("folder", "강의 세션 관리·교재 내보내기", () => OpenSessionManager()));
+        menu.Items.Add(Item("clear", "임시 기록 지금 비우기", () => { Recall.Clear(); _tray?.Balloon("임시 기록을 비웠습니다", "저장한 프로젝트와 파일은 그대로입니다."); }, null, Recall.Scenes.Count > 0));
+        menu.Items.Add(Sep());
+        menu.Items.Add(Item("settings", "설정", () => OpenSettings()));
+        menu.Items.Add(Item("power", "종료", Exit));
+
+        menu.Closed += (_, _) => _menuHost?.Hide();
+        _menuHost.Show();
+        NativeMethods.ForceForeground(new WindowInteropHelper(_menuHost).Handle);
+        _menuHost.Activate();
+        menu.IsOpen = true;
+    }
+
+    private static ControlTemplate HeaderTemplate()
+    {
+        var t = new ControlTemplate(typeof(MenuItem));
+        var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+        cp.SetValue(ContentPresenter.ContentSourceProperty, "Header");
+        t.VisualTree = cp;
+        return t;
+    }
+
+    private static Window CreateMenuHost() => new()
+    {
+        WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent,
+        Width = 1, Height = 1, ShowInTaskbar = false, Topmost = true, Left = -32000, Top = -32000, ShowActivated = true,
+    };
+}

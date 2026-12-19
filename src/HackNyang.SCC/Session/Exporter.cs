@@ -1,0 +1,166 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Windows.Media.Imaging;
+using HackNyang.SCC.Annotation;
+using HackNyang.SCC.Core;
+
+namespace HackNyang.SCC.Session;
+
+/// <summary>
+/// 학생용 교재 출력. 새 폴더에 허용한 파일만 쓴다:
+/// README.md, index.html, images/NNN.png(+ 단계 프레임).
+/// 넣지 않는 것: 강사 메모, 가리기 전 원본, 삭제한 주석, 개인 경로, 편집용 JSON.
+/// 가리기는 모든 프레임에서 첫 프레임부터 픽셀로 확정된다.
+/// </summary>
+public static class Exporter
+{
+    public const int MaxFramesPerScene = 12;
+
+    public sealed record ExportResult(string Folder, int Scenes, int Images, List<string> Files);
+
+    public sealed class StudentScene
+    {
+        public string Title { get; set; } = "";
+        public string Description { get; set; } = "";
+        public string Command { get; set; } = "";
+        public List<string> Frames { get; set; } = new();
+        public string Final { get; set; } = "";
+    }
+
+    public static ExportResult ExportStudent(string projectName, IList<Scene> scenes, string targetFolder, bool markdown, bool html)
+    {
+        if (!markdown && !html) throw new ArgumentException("Markdown 또는 HTML 중 하나를 고르세요.");
+        // 항상 새 폴더(기존 폴더 재사용 금지 — 다른 파일이 섞이지 않게).
+        var folder = FileNaming.Unique(targetFolder);
+        var images = Path.Combine(folder, "images");
+        Directory.CreateDirectory(images);
+        var files = new List<string>();
+        var student = new List<StudentScene>();
+        int n = 0, imageCount = 0;
+
+        foreach (var scene in scenes.Where(s => !s.Excluded))
+        {
+            n++;
+            var ss = new StudentScene
+            {
+                Title = string.IsNullOrWhiteSpace(scene.Title) ? $"단계 {n}" : scene.Title.Trim(),
+                Description = scene.Description?.Trim() ?? "",
+                Command = scene.Command?.TrimEnd() ?? "",
+            };
+            var state = scene.State;
+            var finalName = $"{n:000}.png";
+            SceneSerializer.SavePng(Renderer.Flatten(scene.Image, state), Path.Combine(images, finalName));
+            files.Add("images/" + finalName); imageCount++;
+            ss.Final = "images/" + finalName;
+
+            if (html)
+            {
+                int visible = state.Objects.Count(o => !o.IsMask && !o.IsShade);
+                // 프레임 0 = 가린 배경(판서 없음) … 마지막 = 완성본. 프레임 수 상한.
+                var steps = FrameSteps(visible, MaxFramesPerScene);
+                if (steps.Count > 1)
+                {
+                    for (int i = 0; i < steps.Count - 1; i++)
+                    {
+                        var name = $"{n:000}_{i + 1:00}.png";
+                        var frameState = new SceneState { Objects = FramesObjects(state, steps[i]), Crop = state.Crop };
+                        SceneSerializer.SavePng(Renderer.Flatten(scene.Image, frameState), Path.Combine(images, name));
+                        files.Add("images/" + name); imageCount++;
+                        ss.Frames.Add("images/" + name);
+                    }
+                }
+                ss.Frames.Add(ss.Final);
+            }
+            student.Add(ss);
+        }
+
+        if (markdown)
+        {
+            File.WriteAllText(Path.Combine(folder, "README.md"), BuildMarkdown(projectName, student), new UTF8Encoding(false));
+            files.Add("README.md");
+        }
+        if (html)
+        {
+            File.WriteAllText(Path.Combine(folder, "index.html"), BuildHtml(projectName, student), new UTF8Encoding(false));
+            files.Add("index.html");
+        }
+        Log.Info($"학생용 출력 {folder} 장면 {student.Count} 이미지 {imageCount}");
+        return new ExportResult(folder, student.Count, imageCount, files);
+    }
+
+    /// <summary>보이는 판서 개수 visible 을 최대 max 단계로 나눈 누적 개수 목록(0 포함, 마지막=visible).</summary>
+    public static List<int> FrameSteps(int visible, int max)
+    {
+        var list = new List<int> { 0 };
+        if (visible == 0) return list;
+        int count = Math.Min(visible, max - 1);
+        for (int i = 1; i <= count; i++) list.Add((int)Math.Round(visible * i / (double)count));
+        return list.Distinct().ToList();
+    }
+
+    /// <summary>마스크·그림자는 항상 포함하고, 일반 판서는 앞에서부터 k개만.</summary>
+    private static List<Annot> FramesObjects(SceneState state, int k)
+    {
+        var result = new List<Annot>();
+        int seen = 0;
+        foreach (var o in state.Objects)
+        {
+            if (o.IsMask) { result.Add(o); continue; }
+            if (o.IsShade) continue; // 시선 유도는 완성본에서만
+            if (seen++ < k) result.Add(o);
+        }
+        return result;
+    }
+
+    public static string BuildMarkdown(string projectName, IList<StudentScene> scenes)
+    {
+        var sb = new StringBuilder();
+        sb.Append("# ").AppendLine(OneLine(projectName)).AppendLine();
+        int i = 0;
+        foreach (var s in scenes)
+        {
+            i++;
+            sb.Append("## ").Append(i).Append(". ").AppendLine(OneLine(s.Title)).AppendLine();
+            if (s.Description.Length > 0) sb.AppendLine(s.Description).AppendLine();
+            if (s.Command.Length > 0)
+            {
+                var fence = s.Command.Contains("```") ? "~~~~" : "```";
+                sb.AppendLine(fence).AppendLine(s.Command).AppendLine(fence).AppendLine();
+            }
+            sb.Append("![").Append(OneLine(s.Title).Replace("]", "\\]")).Append("](").Append(s.Final).AppendLine(")").AppendLine();
+        }
+        return sb.ToString();
+    }
+
+    private static string OneLine(string s) => s.Replace("\r", " ").Replace("\n", " ").Trim();
+
+    public static string BuildHtml(string projectName, IList<StudentScene> scenes)
+    {
+        var template = LoadTemplate();
+        // 데이터는 JSON 으로만 넣고 스크립트는 textContent 로 표시한다(입력 텍스트가 코드로 실행되지 않음).
+        var json = JsonSerializer.Serialize(scenes, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            Encoder = JavaScriptEncoder.Default, // <, >, &, ' 를 \uXXXX 로 — </script> 탈출 불가
+        });
+        return template
+            .Replace("{{TITLE}}", WebUtility.HtmlEncode(OneLine(projectName)))
+            .Replace("{{DATA}}", json)
+            .Replace("{{GENERATOR}}", WebUtility.HtmlEncode("HackNyang SCC " + AppInfo.Version));
+    }
+
+    private static string LoadTemplate()
+    {
+        using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("StudentTemplate.html")
+                      ?? throw new InvalidOperationException("HTML 템플릿이 없습니다.");
+        using var r = new StreamReader(s, Encoding.UTF8);
+        return r.ReadToEnd();
+    }
+}

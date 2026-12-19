@@ -1,0 +1,73 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows.Media.Imaging;
+using HackNyang.SCC.Capture;
+
+namespace HackNyang.SCC.Annotation;
+
+/// <summary>
+/// 메모리 임시 기록(Recall). 첫 판서가 생긴 장면과 사용자가 보관한 장면만 담는다.
+/// 장수 상한과 메모리 상한을 함께 적용하고 오래된 장면부터 정리한다. 디스크에 쓰지 않는다.
+/// </summary>
+public sealed class RecallStore
+{
+    private readonly List<Scene> _scenes = new();
+    public int MaxScenes { get; set; } = 12;
+    public long CacheBytes { get; set; } = 128L * 1024 * 1024;
+    public bool Enabled { get; set; } = true;
+
+    public IReadOnlyList<Scene> Scenes => _scenes;
+    public event Action? Changed;
+
+    /// <summary>같은 픽셀의 기존 비트맵이 있으면 공유해 메모리를 줄인다.</summary>
+    public Scene CreateScene(CaptureResult cap)
+    {
+        var hash = Scene.HashPixels(cap.Image);
+        BitmapSource image = cap.Image;
+        var twin = _scenes.FirstOrDefault(s => s.ImageHash == hash && Scene.SamePixels(s.Image, cap.Image));
+        if (twin != null) image = twin.Image;
+        return new Scene
+        {
+            Image = image, ImageHash = hash, CapturedAt = cap.CapturedAt, Source = cap.Source,
+            ScreenRect = cap.ScreenRect, LooksBlack = cap.LooksBlack,
+        };
+    }
+
+    public bool Contains(Scene s) => _scenes.Contains(s);
+
+    /// <summary>보관 대상이면 기록에 넣는다(이미 있으면 무시). protect 는 정리에서 제외할 장면.</summary>
+    public void Offer(Scene s, Scene? protect = null)
+    {
+        if (!Enabled) return;
+        if (!s.EverAnnotated && !s.Kept) return;
+        if (!_scenes.Contains(s)) _scenes.Add(s);
+        Trim(protect ?? s);
+        Changed?.Invoke();
+    }
+
+    public void Remove(Scene s)
+    {
+        if (_scenes.Remove(s)) Changed?.Invoke();
+    }
+
+    public void Clear()
+    {
+        _scenes.Clear();
+        Changed?.Invoke();
+    }
+
+    public long UniqueBytes() => _scenes.Select(s => s.Image).Distinct().Sum(i => (long)i.PixelWidth * i.PixelHeight * 4);
+
+    public void Trim(Scene? protect)
+    {
+        while (_scenes.Count > 0 && (_scenes.Count > MaxScenes || UniqueBytes() > CacheBytes))
+        {
+            var victim = _scenes.FirstOrDefault(s => s != protect);
+            if (victim == null) break;
+            _scenes.Remove(victim);
+        }
+    }
+
+    public int IndexOf(Scene s) => _scenes.IndexOf(s);
+}

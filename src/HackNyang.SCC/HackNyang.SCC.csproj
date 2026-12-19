@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>HackNyang.SCC</AssemblyName>
+    <RootNamespace>HackNyang.SCC</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!--ICON--><ApplicationIcon Condition="Exists('Assets\scc.ico')">Assets\scc.ico</ApplicationIcon>
+    <Description>HackNyang SCC — Screen Capture Center</Description>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <SatelliteResourceLanguages>ko</SatelliteResourceLanguages>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\scc.ico" Condition="Exists('Assets\scc.ico')" />
+    <EmbeddedResource Include="Session\StudentTemplate.html" LogicalName="StudentTemplate.html" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HackNyang.SCC.Tests" />
+  </ItemGroup>
+
+</Project>
