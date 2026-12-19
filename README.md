@@ -11,6 +11,40 @@
 
 **[최신 버전 내려받기](https://github.com/hacknyang-back/SCC/releases/latest)** · [0.1.0-preview.002에서 달라진 점과 시험 내용](docs/releases/0.1.0-preview.002.md) · [전체 변경 내역](CHANGELOG.md)
 
+## 화면 둘러보기
+
+강의 방식에 맞게 바꿀 수 있는 설정 화면입니다. 바꾼 값은 바로 적용됩니다.
+
+### 펜·지우개·도형
+
+펜, 지우개, 형광펜, 화살표의 색과 굵기를 정합니다. 위쪽 미리보기는 어두운 터미널과 밝은 관리 화면에서 보이는 실제 크기입니다.
+
+<img src="docs/images/settings-pen.png" width="760" alt="펜·지우개·도형 설정 화면">
+
+### 도구 모음
+
+판서 중 우클릭하면 커서 옆에 뜨는 도구 모음의 배치, 크기, 투명도와 팔레트 색을 정합니다.
+
+<img src="docs/images/settings-toolbar.png" width="760" alt="도구 모음 설정 화면">
+
+### 번호·텍스트
+
+클릭할 때마다 1, 2, 3으로 늘어나는 번호와 텍스트의 크기, 색, 외곽선을 정합니다.
+
+<img src="docs/images/settings-number.png" width="760" alt="번호·텍스트 설정 화면">
+
+### 가리기·시선 유도·확대
+
+비밀번호를 덮는 가리기, 한곳만 밝게 남기는 스포트라이트, 한 줄 강조, 휠 확대를 조절합니다.
+
+<img src="docs/images/settings-focus.png" width="760" alt="가리기·시선 유도·확대 설정 화면">
+
+### 실시간 판서
+
+화면을 멈추지 않고 그릴 때 쓰는 레이저, 사라지는 선, 클릭 강조를 정합니다.
+
+<img src="docs/images/settings-live.png" width="760" alt="실시간 판서 설정 화면">
+
 ## 첫 실행
 
 1. ZIP을 원하는 폴더에 풀고 `HackNyang.SCC.exe`를 실행합니다.
