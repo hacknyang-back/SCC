@@ -9,6 +9,8 @@
 - 광고, 회원가입, 업로드, 사용 통계, AI, 서버 연결이 없습니다. 모든 파일은 이 PC에만 저장됩니다.
 - 키보드 후킹을 쓰지 않습니다. 전역 단축키는 Windows `RegisterHotKey`만 씁니다.
 
+**[최신 버전 내려받기](https://github.com/hacknyang-back/SCC/releases/latest)** · [0.1.0-preview.002에서 달라진 점과 시험 내용](docs/releases/0.1.0-preview.002.md) · [전체 변경 내역](CHANGELOG.md)
+
 ## 첫 실행
 
 1. ZIP을 원하는 폴더에 풀고 `HackNyang.SCC.exe`를 실행합니다.
