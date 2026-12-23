@@ -244,10 +244,16 @@ public class ReviewFindingTests
         using var d = new TempDir();
         var store = new RecallStore();
         CaptureResult Shot() => new() { Image = Img.Solid(800, 30, Colors.SeaGreen), ScreenRect = new Int32Rect(0, 0, 800, 30), CapturedAt = DateTime.Now, Source = "monitor" };
-        var first = store.CreateScene(Shot());
-        first.Kept = true; store.Offer(first);
-        SceneSerializer.SaveToFolder(first, Path.Combine(d.Path, "scene"));
-        first.Pixels.Settle();
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        Scene KeepOne()
+        {
+            var x = store.CreateScene(Shot());
+            x.Kept = true; store.Offer(x);
+            SceneSerializer.SaveToFolder(x, Path.Combine(d.Path, "scene"));
+            x.Pixels.Settle();
+            return x;
+        }
+        var first = KeepOne(); // 원본 비트맵 참조가 이 메서드에 남지 않게 따로 만든다
         Directory.Delete(Path.Combine(d.Path, "scene"), true);
         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
         Assert.Throws<IOException>(() => first.Image); // 원본을 되살릴 수 없는 상황이 맞는지
@@ -286,6 +292,6 @@ public class ReviewFindingTests
         Assert.Contains(@"\\\\server\\share", md);
         Assert.Contains("**중요** `<b>`", md);
         Assert.Contains(@"![C:\\](images/001.png)", md);
-        Assert.Contains("````", md);
+        Assert.Contains("\n~~~~~", md.Replace("\r", ""));
     }
 }

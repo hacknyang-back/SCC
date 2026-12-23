@@ -140,8 +140,9 @@ public static class Exporter
             if (s.Description.Length > 0) sb.AppendLine(MarkdownText(s.Description)).AppendLine();
             if (s.Command.Length > 0)
             {
-                int run = Regex.Matches(s.Command, "`+").Select(m => m.Length).DefaultIfEmpty(0).Max();
-                var fence = new string('`', Math.Max(3, run + 1));
+                // 명령어 안에 같은 울타리가 있어도 코드 칸이 중간에 끝나지 않게 더 길게 잡는다.
+                int tildes = Regex.Matches(s.Command, "~+").Select(m => m.Length).DefaultIfEmpty(0).Max();
+                var fence = s.Command.Contains("```") ? new string('~', Math.Max(4, tildes + 1)) : "```";
                 sb.AppendLine(fence).AppendLine(s.Command).AppendLine(fence).AppendLine();
             }
             sb.Append("![").Append(MarkdownText(OneLine(s.Title)).Replace("[", "\\[").Replace("]", "\\]")).Append("](").Append(s.Final).AppendLine(")").AppendLine();
