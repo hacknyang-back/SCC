@@ -65,6 +65,7 @@ public sealed class FreezeWindow : Window
     private Pt _dragStartImg;
     private Point _dragStartScreen;
     private bool _dragging;
+    public bool Dragging => _dragging;
     private bool _panning;
     private Point _panStart;
     private ViewTransform _panStartView;
@@ -701,6 +702,7 @@ public sealed class FreezeWindow : Window
     {
         _dragging = false;
         _overlay.ReleaseMouseCapture();
+        FinishMove();
         double minDrag = 4 / _view.Scale;
 
         if (_mode == FreezeMode.Region)
@@ -747,10 +749,20 @@ public sealed class FreezeWindow : Window
         _overlay.InvalidateVisual();
     }
 
+    /// <summary>옮기는 동안 자동 저장이 돌면 중간 위치가 저장된다. 놓은 자리를 다시 저장하게 한다.</summary>
+    private void FinishMove()
+    {
+        if (!_moveRecorded) return;
+        _moveRecorded = false;
+        _scene.Dirty = true;
+        AfterChange();
+    }
+
     private void CancelDrag()
     {
         _dragging = false; _preview = null; _regionSel = null;
         _overlay.ReleaseMouseCapture();
+        FinishMove();
         _overlay.InvalidateVisual();
     }
 

@@ -107,6 +107,7 @@ public static class Program
         app.SessionEnding += (_, _) =>
         {
             // 강의 세션을 끝내지 않고 Windows 를 꺼도 판서와 종료 시각을 남긴다.
+            controller.ShuttingDown = true;
             try { controller.SaveOpenWork(); }
             catch (Exception ex) { Log.Error("로그오프 저장 실패", ex); }
         };

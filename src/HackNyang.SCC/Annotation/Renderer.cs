@@ -23,12 +23,15 @@ public static class Renderer
     public static SolidColorBrush Brush(string hex, double opacity = 1)
     {
         var key = hex + "|" + opacity.ToString("0.###", CultureInfo.InvariantCulture);
-        if (Brushes.TryGetValue(key, out var b)) return b;
-        b = new SolidColorBrush(ColorUtil.ToColor(hex)) { Opacity = opacity };
-        b.Freeze();
-        if (Brushes.Count > 256) Brushes.Clear();
-        Brushes[key] = b;
-        return b;
+        lock (Brushes) // 학생용 내보내기는 작업 스레드에서 그린다
+        {
+            if (Brushes.TryGetValue(key, out var b)) return b;
+            b = new SolidColorBrush(ColorUtil.ToColor(hex)) { Opacity = opacity };
+            b.Freeze();
+            if (Brushes.Count > 256) Brushes.Clear();
+            Brushes[key] = b;
+            return b;
+        }
     }
 
     private static Pen MakePen(string hex, double width, double opacity = 1, PenLineCap cap = PenLineCap.Round)
@@ -90,7 +93,7 @@ public static class Renderer
     {
         var key = (r, block);
         var cache = MosaicCache.GetOrCreateValue(image);
-        if (cache.TryGetValue(key, out var cached)) return cached;
+        lock (cache) if (cache.TryGetValue(key, out var cached)) return cached;
         int w = r.Width, h = r.Height;
         int stride = w * 4;
         var buf = new byte[stride * h];
@@ -113,8 +116,11 @@ public static class Renderer
             }
         var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, buf, stride);
         bmp.Freeze();
-        if (cache.Count > 24) cache.Clear(); // 드래그 중 크기마다 쌓이지 않게
-        cache[key] = bmp;
+        lock (cache)
+        {
+            if (cache.Count > 24) cache.Clear(); // 드래그 중 크기마다 쌓이지 않게
+            cache[key] = bmp;
+        }
         return bmp;
     }
 

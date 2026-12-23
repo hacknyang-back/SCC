@@ -47,6 +47,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     private DispatcherTimer? _saveTimer;
     private Action? _saveEdit;
     private bool _saveFailed;
+    private long _retryAt; // 저장에 실패한 뒤 이 시각까지는 다시 쓰지 않는다(Environment.TickCount64)
 
     public AppController(Application app) { _app = app; }
 
@@ -160,13 +161,17 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     {
         _freeze?.Finish();
         _live?.Stop();
-        _sessionWindow?.SaveCurrent();
-        if (Session == null) return null;
-        try { Session.End(); }
-        catch (Exception ex) { Log.Error("종료 저장 실패", ex); return ex.Message; }
-        Session = null;
-        return null;
+        string? problem = null;
+        try { Session?.End(); }
+        catch (Exception ex) { Log.Error("종료 저장 실패", ex); problem = ex.Message; }
+        var edits = _sessionWindow?.SaveCurrent(); // 다시 편집한 지난 강의도 잃지 않게
+        problem ??= edits;
+        if (problem == null) Session = null; // 종료를 취소하면 기록을 이어 간다
+        return problem;
     }
+
+    /// <summary>앱이나 Windows 가 끝나는 중이다. 이때는 창을 닫으면서 다시 묻지 않는다.</summary>
+    public bool ShuttingDown { get; set; }
 
     /// <summary>강의 화면을 덮는 창이 떠 있다. 이때 확인 창을 띄우면 그 창까지 잠긴다.</summary>
     public bool OverlayOpen => _busy || _freeze != null || _live != null || _app.Windows.OfType<CompareWindow>().Any();
@@ -193,6 +198,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
             if (Settings.Recall.ClearOnExit) Recall.Clear();
         }
         catch (Exception ex) { Log.Error("종료 정리 실패", ex); }
+        ShuttingDown = true;
         Dispose();
         _app.Shutdown();
     }
@@ -383,7 +389,10 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         {
             Recall.Offer(scene, scene);
             if (Session != null && (scene.Kept || (Settings.Session.RecordOnFirstStroke && scene.HasAnnotations)) && !Session.Contains(scene))
-                TrySave(() => Session.Track(scene));
+            {
+                Session.Add(scene);
+                TrySave(() => Session.SaveScene(scene));
+            }
         }
         SaveSoon();
     }
@@ -393,34 +402,71 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     {
         if (_saveTimer == null)
         {
-            _saveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(3) };
+            _saveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = SaveEvery };
             _saveTimer.Tick += (_, _) =>
             {
                 _saveTimer.Stop();
+                if (_freeze is { Dragging: true }) // 긋거나 옮기는 중에 끊기지 않게
+                {
+                    _saveTimer.Interval = TimeSpan.FromMilliseconds(300);
+                    _saveTimer.Start();
+                    return;
+                }
+                _saveTimer.Interval = SaveEvery;
+                _retryAt = 0;
+                var current = _freeze?.CurrentScene;
+                var saves = new List<Action>();
+                if (_editScene is { Dirty: true } && _saveEdit is { } save) saves.Add(save);
                 if (Session is { } session)
-                    foreach (var s in session.Scenes.Where(s => s.Dirty).ToList())
-                        if (!TrySave(() => session.SaveScene(s))) break;
-                if (_editScene is { Dirty: true } && _saveEdit is { } save) TrySave(save);
+                    foreach (var s in session.Scenes.Where(s => s.Dirty).OrderByDescending(s => s == current)) saves.Add(() => session.SaveScene(s));
+                var watch = Stopwatch.StartNew();
+                if (TrySave(saves.ToArray())) _saveTimer.Interval = Longer(SaveEvery, watch.Elapsed);
             };
         }
         if (!_saveTimer.IsEnabled) _saveTimer.Start();
     }
 
-    /// <summary>저장하고, 실패하면 처음 한 번만 알린다. 장면은 저장할 것이 남은 상태로 있어 다음 변경이나 종료 때 다시 저장한다.</summary>
-    private bool TrySave(Action save)
+    private static readonly TimeSpan SaveEvery = TimeSpan.FromSeconds(3), RetryEvery = TimeSpan.FromSeconds(30);
+
+    /// <summary>느린 네트워크 폴더에서는 덜 자주 쓴다. 저장하는 동안 화면이 멈추기 때문이다.</summary>
+    private static TimeSpan Longer(TimeSpan normal, TimeSpan took) =>
+        TimeSpan.FromSeconds(Math.Clamp(took.TotalSeconds * 20, normal.TotalSeconds, 600));
+
+    /// <summary>
+    /// 저장하고, 실패하면 처음 한 번만 알린다. 저장하지 못한 장면은 남겨 두었다가 잠시 뒤와 강의를 끝낼 때 다시 저장한다.
+    /// 실패한 직후에는 쓰지 않고 넘긴다.
+    /// </summary>
+    private bool TrySave(params Action[] saves)
     {
-        try { save(); _saveFailed = false; return true; }
-        catch (Exception ex)
+        if (Environment.TickCount64 < _retryAt) return false;
+        var watch = Stopwatch.StartNew();
+        Exception? error = null;
+        foreach (var save in saves)
         {
-            Log.Error("강의 세션 저장 실패", ex);
-            if (!_saveFailed)
+            try { save(); }
+            catch (Exception ex)
             {
-                _freeze?.ShowToast("강의 세션에 저장하지 못했습니다: " + ex.Message, 4);
-                _tray?.Balloon("강의 세션에 저장하지 못했습니다", ex.Message + "\n저장 폴더를 확인해 주세요. 판서는 앱에 남아 있습니다.", warning: true);
+                Log.Error("강의 세션 저장 실패", ex);
+                error ??= ex;
+                if (watch.ElapsedMilliseconds > 500) break; // 끊긴 네트워크 폴더에서 장면마다 기다리지 않는다
             }
-            _saveFailed = true;
-            return false;
         }
+        if (error == null)
+        {
+            if (Session?.Scenes.Any(s => s.Dirty) != true) _saveFailed = false; // 저장하지 못한 장면이 남아 있으면 같은 알림을 되풀이하지 않는다
+            return true;
+        }
+        if (!_saveFailed)
+        {
+            _freeze?.ShowToast("강의 세션에 저장하지 못했습니다: " + error.Message, 4);
+            _tray?.Balloon("강의 세션에 저장하지 못했습니다", error.Message + "\n저장 폴더를 확인해 주세요. 판서는 앱에 남아 있습니다.", warning: true);
+        }
+        _saveFailed = true;
+        var wait = Longer(RetryEvery, watch.Elapsed);
+        _retryAt = Environment.TickCount64 + (long)wait.TotalMilliseconds;
+        SaveSoon();
+        _saveTimer!.Interval = wait; // 켜져 있어도 지금부터 다시 잰다
+        return false;
     }
 
     public void OnSceneLeft(Scene scene)
@@ -558,16 +604,33 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     {
         if (Session == null) return;
         var s = Session;
-        try { s.End(); }
-        catch (Exception ex)
+        bool saved = false;
+        while (!saved)
         {
-            Log.Error("세션 종료 저장 실패", ex);
-            _tray?.Balloon("강의 세션을 끝내지 못했습니다", ex.Message + "\n저장 폴더를 확인하고 다시 끝내 주세요. 기록은 계속됩니다.", warning: true);
-            return;
+            try { s.End(); saved = true; }
+            catch (Exception ex)
+            {
+                Log.Error("세션 종료 저장 실패", ex);
+                if (OverlayOpen) // 확인 창을 띄우면 판서 화면까지 잠긴다
+                {
+                    _tray?.Balloon("강의 세션을 끝내지 못했습니다", ex.Message + "\n저장 폴더를 확인하고 다시 끝내 주세요. 기록은 계속됩니다.", warning: true);
+                    return;
+                }
+                int r = SccDialog.Show("강의 세션을 저장하지 못했습니다",
+                    ex.Message + "\n\n저장 폴더(USB, 네트워크, 동기화 폴더)를 확인하고 다시 시도하세요.",
+                    new[] { "다시 시도", "저장하지 않고 끝내기", "계속 기록" }, 0, warning: true);
+                if (Session != s) return; // 묻는 동안 다른 곳에서 끝냈다
+                if (r == 1) { foreach (var scene in s.Scenes) scene.Dirty = false; break; }
+                if (r != 0) return;
+            }
         }
         Session = null;
+        _saveFailed = false; _retryAt = 0;
+        _saveTimer?.Stop(); _saveTimer = null; // 다음 강의는 처음 주기로 저장한다
         UpdateTrayTip();
-        _tray?.Balloon("강의 세션 종료", $"장면 {s.Scenes.Count}개를 저장했습니다. 트레이 > 강의 세션 관리에서 정리·내보내기 할 수 있습니다.");
+        _tray?.Balloon("강의 세션 종료", saved
+            ? $"장면 {s.Scenes.Count}개를 저장했습니다. 트레이 > 강의 세션 관리에서 정리·내보내기 할 수 있습니다."
+            : "마지막 변경 일부를 저장하지 않고 끝냈습니다.");
         _sessionWindow?.SessionChanged();
     }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -31,6 +32,7 @@ public sealed class LectureSession
     public ProjectDocument Doc { get; private set; }
     public List<Scene> Scenes { get; } = new();
     public bool ReadOnly { get; private set; }
+    private bool _listChanged; // 장면 목록(project.json)을 아직 저장하지 못했다
 
     private LectureSession(string folder, ProjectDocument doc)
     {
@@ -74,22 +76,31 @@ public sealed class LectureSession
     public void Track(Scene scene)
     {
         if (ReadOnly) return;
-        if (!Scenes.Contains(scene))
-        {
-            scene.Order = Scenes.Count;
-            Scenes.Add(scene);
-            var dirName = $"{Scenes.Count:000}_{scene.Id}";
-            scene.ProjectFolder = Path.Combine(Folder, "scenes", dirName);
-            Doc.Scenes.Add(dirName);
-            SaveProject();
-        }
+        Add(scene);
         SaveScene(scene);
+    }
+
+    /// <summary>장면을 목록에만 넣는다. 디스크에는 SaveScene 이 쓴다.</summary>
+    public void Add(Scene scene)
+    {
+        if (ReadOnly || Scenes.Contains(scene)) return;
+        scene.Order = Scenes.Count;
+        Scenes.Add(scene);
+        var dirName = $"{Scenes.Count:000}_{scene.Id}";
+        scene.ProjectFolder = Path.Combine(Folder, "scenes", dirName);
+        scene.Dirty = true;
+        Doc.Scenes.Add(dirName);
+        _listChanged = true;
     }
 
     public void SaveScene(Scene scene)
     {
         if (ReadOnly || scene.ProjectFolder == null) return;
-        try { SceneSerializer.SaveToFolder(scene, scene.ProjectFolder); }
+        try
+        {
+            if (_listChanged) SaveProject();
+            SceneSerializer.SaveToFolder(scene, scene.ProjectFolder);
+        }
         catch (Exception ex) { Log.Error("장면 저장 실패", ex); throw; }
     }
 
@@ -110,15 +121,19 @@ public sealed class LectureSession
     public void End()
     {
         Doc.EndedAt = DateTime.Now;
-        int failed = 0;
         Exception? first = null;
+        var watch = Stopwatch.StartNew();
         foreach (var s in Scenes.Where(s => s.Dirty).ToList())
         {
             try { SaveScene(s); }
-            catch (Exception ex) { failed++; first ??= ex; }
+            catch (Exception ex)
+            {
+                first ??= ex;
+                if (watch.ElapsedMilliseconds > 2000) break; // 끊긴 네트워크 폴더에서 장면마다 기다리지 않는다
+            }
         }
+        if (first != null) throw new IOException($"장면 {Scenes.Count(s => s.Dirty)}개를 저장하지 못했습니다. ({first.Message})", first);
         SaveProject();
-        if (first != null) throw new IOException($"장면 {failed}개를 저장하지 못했습니다. ({first.Message})", first);
         Log.Info("세션 종료: " + Folder);
     }
 
@@ -127,6 +142,7 @@ public sealed class LectureSession
         if (ReadOnly) return;
         Directory.CreateDirectory(Folder);
         SettingsStore.WriteAtomic(Path.Combine(Folder, "project.json"), JsonSerializer.Serialize(Doc, SceneSerializer.Options));
+        _listChanged = false;
     }
 
     public static List<string> ListProjects(string root)

@@ -34,6 +34,7 @@ public sealed class SessionWindow : Window
     private readonly Dictionary<Scene, TextBlock> _titles = new();
     private string _shown = "";
     private bool _exporting;
+    private bool _reselecting;
 
     public SessionWindow(AppController app, string? folder)
     {
@@ -70,7 +71,7 @@ public sealed class SessionWindow : Window
         _projects.Margin = new Thickness(10, 0, 10, 0);
         _projects.ItemContainerStyle = Ui.St("Scc.ListItem");
         ScrollViewer.SetHorizontalScrollBarVisibility(_projects, ScrollBarVisibility.Disabled);
-        _projects.SelectionChanged += (_, _) => { if (_projects.SelectedItem is ListBoxItem { Tag: string f }) LoadProject(f); };
+        _projects.SelectionChanged += (_, _) => { if (!_reselecting && _projects.SelectedItem is ListBoxItem { Tag: string f }) LoadProject(f); };
         left.Children.Add(_projects);
         root.Children.Add(left);
 
@@ -110,7 +111,12 @@ public sealed class SessionWindow : Window
         Content = root;
         Reload(folder);
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
-        Closing += (_, e) => { if (_exporting) e.Cancel = true; else SaveCurrent(); };
+        Closing += (_, e) =>
+        {
+            if (_exporting) e.Cancel = true;
+            else if (_app.ShuttingDown) SaveCurrent();
+            else if (!SaveOrAsk("닫기")) e.Cancel = true;
+        };
         Activated += (_, _) => { if (!_exporting && _project != null && Stamp() != _shown) RefreshScenes(Selected ?? _project.Scenes.FirstOrDefault()); };
     }
 
@@ -152,7 +158,13 @@ public sealed class SessionWindow : Window
 
     private void LoadProject(string folder)
     {
-        SaveCurrent();
+        if (!SaveOrAsk("열기"))
+        {
+            _reselecting = true;
+            _projects.SelectedItem = _projects.Items.Cast<ListBoxItem>().FirstOrDefault(i => (string)i.Tag == _project?.Folder);
+            _reselecting = false;
+            return;
+        }
         try
         {
             _project = _app.Session != null && _app.Session.Folder == folder ? _app.Session : LectureSession.Open(folder);
@@ -275,17 +287,35 @@ public sealed class SessionWindow : Window
         _detail.Content = sp;
     }
 
-    private void SaveScene(Scene s)
+    private string? SaveScene(Scene s)
     {
-        if (_project == null || !s.Dirty) return;
-        try { _project.SaveScene(s); _status.Text = "저장됨"; }
-        catch (Exception ex) { _status.Text = "저장 실패: " + ex.Message; }
+        if (_project == null || !s.Dirty) return null;
+        try { _project.SaveScene(s); _status.Text = "저장됨"; return null; }
+        catch (Exception ex) { _status.Text = "저장 실패: " + ex.Message; return ex.Message; }
     }
 
-    public void SaveCurrent()
+    /// <summary>고친 장면을 저장한다. 저장하지 못한 것이 있으면 그 이유를 돌려준다.</summary>
+    public string? SaveCurrent()
     {
-        if (_project == null) return;
-        foreach (var s in _project.Scenes.Where(x => x.Dirty)) SaveScene(s);
+        string? problem = null;
+        foreach (var s in _project?.Scenes.Where(x => x.Dirty).ToList() ?? new List<Scene>()) problem = SaveScene(s) ?? problem;
+        return problem;
+    }
+
+    /// <summary>저장하고, 저장하지 못하면 어떻게 할지 묻는다. 이 강의를 떠나도 되면 true.</summary>
+    private bool SaveOrAsk(string next)
+    {
+        while (SaveCurrent() is { } problem)
+        {
+            if (_project == _app.Session) return true; // 기록 중인 강의는 앱이 들고 있다가 다시 저장한다
+            if (_app.OverlayOpen) { _app.Notify("강의를 저장하지 못했습니다", problem); return false; }
+            int r = SccDialog.Show("강의를 저장하지 못했습니다",
+                problem + "\n\n저장 폴더(USB, 네트워크, 동기화 폴더)를 확인하고 다시 시도하세요.",
+                new[] { "다시 시도", "저장하지 않고 " + next, "취소" }, 0, warning: true);
+            if (r == 1) { foreach (var s in _project!.Scenes) s.Dirty = false; return true; }
+            if (r != 0) return false;
+        }
+        return true;
     }
 
     private void Move(int dir)
@@ -360,10 +390,11 @@ public sealed class SessionWindow : Window
     private void ShowExported(Exporter.ExportResult result, bool html)
     {
         _status.Text = $"내보냄: 장면 {result.Scenes}, 이미지 {result.Images}";
-        if (_app.OverlayOpen)
+        if (_app.OverlayOpen || !IsActive)
         {
-            // 확인 창은 앱의 다른 창을 모두 잠근다. 판서 중에 띄우면 정지 화면을 닫을 수 없게 된다.
+            // 확인 창은 앱의 다른 창을 모두 잠근다. 판서 중에 띄우면 정지 화면을 닫을 수 없게 된다. 슬라이드 위로 띄우지도 않는다.
             _app.Notify("학생용 교재를 만들었습니다", result.Folder);
+            _status.Text += "\n" + result.Folder;
             return;
         }
         try
