@@ -81,6 +81,8 @@ public sealed class AppFixture : IDisposable
     public FreezeWindow? Freeze => Ui(() => Field<FreezeWindow>(App, "_freeze"));
     public static T? Field<T>(object o, string name) where T : class =>
         o.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(o) as T;
+    public static object? Value(object o, string name) =>
+        o.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(o);
     public static void Call(object o, string name, params object?[] args) =>
         o.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.Invoke(o, args);
 

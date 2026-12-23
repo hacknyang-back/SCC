@@ -183,6 +183,77 @@ public class LectureFlowTests
     }
 
     [Fact]
+    public void Live_stroke_ends_when_the_mouse_is_taken_away()
+    {
+        Input.Move(400, 400);
+        _f.Ui(_f.App.ToggleLive);
+        Thread.Sleep(600);
+        var live = _f.Ui(() => Field<LiveOverlay>(_f.App, "_live")!);
+        Input.Move(200, 400); Input.Down();
+        for (int x = 220; x <= 300; x += 20) Input.Move(x, 400);
+        _f.Ui(() => { Mouse.Capture(null); });
+        Thread.Sleep(100);
+        var current = _f.Ui(() => Value(live, "_current"));
+        Input.Up();
+        Assert.Null(current);
+        int items = _f.Ui(() => ((System.Collections.ICollection)Value(Value(live, "_canvas")!, "_items")!).Count);
+        Assert.Equal(1, items);
+        _f.AssertNoErrors();
+    }
+
+    [Fact]
+    public void Window_mode_can_pick_another_window_after_the_first_click()
+    {
+        var a = new HackNyang.SCC.Capture.WindowEnumerator.WindowItem((IntPtr)1, "가", new Int32Rect(100, 100, 300, 200));
+        var b = new HackNyang.SCC.Capture.WindowEnumerator.WindowItem((IntPtr)2, "나", new Int32Rect(600, 400, 200, 150));
+        Input.Move(20, 20);
+        var w = _f.Ui(() =>
+        {
+            var m = Monitors.AtCursor();
+            var x = new FreezeWindow(_f.App, m, new Scene { Image = HackNyang.SCC.Capture.ScreenCapturer.CaptureMonitor(m).Image }, FreezeMode.Window, IntPtr.Zero, new() { a, b });
+            x.Show();
+            return x;
+        });
+        Thread.Sleep(500);
+        Input.Click(200, 200);
+        Assert.Equal(300, _f.Ui(() => ((RectD)Value(w, "_regionSel")!).W));
+        Input.Click(700, 470);
+        var second = _f.Ui(() => (RectD)Value(w, "_regionSel")!);
+        _f.Ui(w.Finish);
+        Assert.Equal(200, second.W);
+    }
+
+    [Fact]
+    public void Looking_at_an_old_scene_does_not_write_its_picture_again()
+    {
+        var dir = Path.Combine(_f.Root, "auto");
+        var save = _f.App.Settings.Save;
+        var before = save.Folder;
+        _f.Ui(() => { save.AutoSave = true; save.Folder = dir; });
+        try
+        {
+            _f.OpenFreeze();
+            Input.Drag(200, 300, 400, 300);
+            Input.Keys(Input.Esc);
+            Assert.True(Wait(() => _f.Freeze == null));
+            var file = Directory.GetFiles(dir, "*.png").Single();
+            var t = File.GetLastWriteTimeUtc(file);
+            Thread.Sleep(200);
+            _f.OpenFreeze(_f.App.OpenRecall);
+            Input.Keys(Input.Esc);
+            Assert.True(Wait(() => _f.Freeze == null));
+            Assert.Equal(t, File.GetLastWriteTimeUtc(file));
+            // 다시 고치면 같은 파일이 갱신되어야 한다.
+            _f.OpenFreeze(_f.App.OpenRecall);
+            Input.Drag(200, 400, 400, 400);
+            Input.Keys(Input.Esc);
+            Assert.True(Wait(() => _f.Freeze == null));
+            Assert.NotEqual(t, File.GetLastWriteTimeUtc(Directory.GetFiles(dir, "*.png").Single()));
+        }
+        finally { _f.Ui(() => { save.AutoSave = false; save.Folder = before; }); }
+    }
+
+    [Fact]
     public void Compare_with_a_scene_that_is_already_gone_does_not_break()
     {
         var w = _f.OpenFreeze();
@@ -260,6 +331,28 @@ public class SessionAndSettingsTests
         _f.Shot("session-manager");
         Press(w, "세션 기록 종료");
         Assert.False(_f.Ui(() => _f.App.SessionActive));
+    }
+
+    [Fact]
+    public void Scene_list_follows_the_title_and_new_scenes()
+    {
+        _f.Ui(_f.App.StartSession);
+        _f.OpenFreeze();
+        Input.Drag(200, 300, 400, 300);
+        Input.Keys(Input.Esc);
+        Wait(() => _f.Freeze == null);
+        _f.Ui(() => _f.App.OpenSessionManager());
+        Thread.Sleep(500);
+        var w = _f.Ui(() => Field<SessionWindow>(_f.App, "_sessionWindow")!);
+        var list = _f.Ui(() => Field<ListBox>(w, "_scenes")!);
+        _f.Ui(() => All<TextBox>(w).First().Text = "저장소 마운트");
+        Assert.Contains("저장소 마운트", _f.Ui(() => TextOf(list)));
+        _f.OpenFreeze();
+        Input.Drag(200, 300, 400, 300);
+        Input.Keys(Input.Esc);
+        Wait(() => _f.Freeze == null);
+        Assert.True(Wait(() => _f.Ui(() => list.Items.Count) == 2, 2000), "세션 관리 창으로 돌아와도 새 장면이 보이지 않음");
+        _f.AssertNoErrors();
     }
 
     [Fact]

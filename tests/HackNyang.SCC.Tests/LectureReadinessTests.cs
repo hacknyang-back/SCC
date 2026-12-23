@@ -51,6 +51,16 @@ public class RecallKeepTests
         Assert.True(store.Contains(kept));
         Assert.Equal(3, store.Scenes.Count);
     });
+
+    [Fact]
+    public void Kept_scene_is_accepted_even_when_automatic_history_is_off() => Sta.Run(() =>
+    {
+        var store = new RecallStore { Enabled = false };
+        store.Offer(new Scene { Image = Img.Solid(4, 4, Colors.White), EverAnnotated = true });
+        Assert.Empty(store.Scenes);
+        store.Offer(new Scene { Image = Img.Solid(4, 4, Colors.White), Kept = true });
+        Assert.Single(store.Scenes);
+    });
 }
 
 public class BlackScreenTests
@@ -87,6 +97,38 @@ public class DamagedInputTests
         var name = FileNaming.Expand("{date:q}_{seq:000}", new DateTime(2026, 12, 23), 1);
         Assert.Equal("20261223_001", name);
     }
+
+    [Fact]
+    public void Number_format_that_never_changes_does_not_stall_saving()
+    {
+        using var d = new TempDir();
+        File.WriteAllText(Path.Combine(d.Path, "abc.png"), "");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var path = FileNaming.NextPath(d.Path, "{seq:abc}", ".png", DateTime.Now);
+        Assert.Equal("abc_2.png", Path.GetFileName(path));
+        Assert.True(sw.ElapsedMilliseconds < 500, $"{sw.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
+    public void Redaction_color_in_settings_is_always_opaque()
+    {
+        var s = new AppSettings();
+        s.Mask.RedactColor = "#80112233";
+        Assert.Equal("#112233", s.Normalize().Mask.RedactColor);
+    }
+
+    [Fact]
+    public void Project_file_cannot_point_outside_its_own_folder() => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var a = LectureSession.Create(d.Path, "A");
+        var scene = new Scene { Image = Img.Solid(8, 8, Colors.White) };
+        a.Track(scene); a.End();
+        var b = LectureSession.Create(d.Path, "B");
+        b.Doc.Scenes.Add(Path.Combine("..", "..", "A", "scenes", a.Doc.Scenes[0]));
+        b.End();
+        Assert.Empty(LectureSession.Open(b.Folder).Scenes);
+    });
 
     [Fact]
     public void Reordering_keeps_scenes_that_could_not_be_opened() => Sta.Run(() =>

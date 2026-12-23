@@ -27,6 +27,19 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force $env:SCC_SHOTS | Out-Null
           dotnet test tests/HackNyang.SCC.GuiTests -c Release -nologo --logger "console;verbosity=normal"
+      - name: 화면 그림 로그 (임시)
+        if: always()
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $enc = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | ? MimeType -eq 'image/jpeg'
+          $q = New-Object Drawing.Imaging.EncoderParameters 1
+          $q.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality, [long]72)
+          Get-ChildItem shots -Filter *.png | % {
+            $b = [Drawing.Bitmap]::FromFile($_.FullName); $m = New-Object IO.MemoryStream
+            $b.Save($m, $enc, $q); $t = [Convert]::ToBase64String($m.ToArray())
+            for ($i = 0; $i -lt $t.Length; $i += 4000) { "SHOT $($_.BaseName) " + $t.Substring($i, [Math]::Min(4000, $t.Length - $i)) }
+          }
       - name: 화면 그림 보관
         if: always()
         uses: actions/upload-artifact@v4
