@@ -13,6 +13,12 @@ public static class SmokeWin {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
+  public static void QueryEndSession(int pid) {
+    var all = new List<IntPtr>();
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) all.Add(h); return true; }, IntPtr.Zero);
+    foreach (var h in all) { IntPtr r; SendMessageTimeout(h, 0x11, IntPtr.Zero, new IntPtr(unchecked((int)0x80000000)), 2, 5000, out r); }
+  }
   public static string[] Titles(int pid) {
     var r = new List<string>();
     EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) { var s = new StringBuilder(256); GetWindowText(h, s, 256); if (s.Length > 0) r.Add(s.ToString()); } return true; }, IntPtr.Zero);
@@ -72,6 +78,26 @@ try {
     Wait-For '종료' { $app.HasExited }
 }
 finally { if (-not $app.HasExited) { $app.Kill() } }
+
+# Windows 로그오프: 강의 세션을 켠 채 꺼도 세션이 저장되고 앱이 끝나야 한다.
+$projects = Join-Path $work 'projects'
+$settings = Get-Content (Join-Path $data 'settings.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$settings.general.firstRunDone = $true
+$settings.session.startOnLaunch = $true
+$settings.session.projectsFolder = $projects
+[IO.File]::WriteAllText((Join-Path $data 'settings.json'), ($settings | ConvertTo-Json -Depth 20))
+$app = Start-Process $exe -PassThru
+try {
+    Wait-For '켤 때 강의 세션 자동 시작' { Get-ChildItem $projects -Recurse -Filter project.json -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 1
+    [SmokeWin]::QueryEndSession($app.Id)
+    Wait-For '로그오프 알림에 앱 종료' { $app.HasExited }
+}
+finally { if (-not $app.HasExited) { $app.Kill() } }
+$doc = Get-Content (Get-ChildItem $projects -Recurse -Filter project.json).FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+if (-not $doc.endedAt) { throw '로그오프할 때 강의 세션이 끝난 것으로 저장되지 않았습니다.' }
+Write-Host '  OK  로그오프할 때 강의 세션 저장'
+
 $errors = @(Get-Content $log -Encoding UTF8) -match '\[ERROR\]'
 if ($errors) { $errors | Write-Host; throw '로그에 오류가 있습니다.' }
 Write-Host '  OK  로그에 오류 없음'

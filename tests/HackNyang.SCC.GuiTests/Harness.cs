@@ -107,6 +107,15 @@ public sealed class AppFixture : IDisposable
         Thread.Sleep(150);
         FocusTarget();
         lock (Errors) Errors.Clear();
+        _logLines = LogLines().Length;
+    }
+
+    private int _logLines;
+    private static string[] LogLines()
+    {
+        if (!File.Exists(AppInfo.LogFile)) return Array.Empty<string>();
+        using var r = new StreamReader(new FileStream(AppInfo.LogFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+        return r.ReadToEnd().Split('\n');
     }
 
     public void FocusTarget()
@@ -126,7 +135,15 @@ public sealed class AppFixture : IDisposable
         return Freeze!;
     }
 
-    public void AssertNoErrors() { lock (Errors) Assert.True(Errors.Count == 0, string.Join("\n", Errors)); }
+    /// <summary>처리되지 않은 오류뿐 아니라, 앱이 잡아서 기록만 한 오류도 없어야 한다.</summary>
+    public void AssertNoErrors()
+    {
+        lock (Errors) Assert.True(Errors.Count == 0, string.Join("\n", Errors));
+        var logged = LogLines().Skip(Math.Max(0, _logLines - 1)).Where(l => l.Contains("[ERROR]")).ToList();
+        Assert.True(logged.Count == 0, string.Join("\n", logged));
+    }
+
+    public void Post(Action a) => _wpf.Dispatcher.BeginInvoke(a);
 
     /// <summary>눈으로 볼 화면 그림. SCC_SHOTS 폴더가 있을 때만 남긴다.</summary>
     public void Shot(string name)

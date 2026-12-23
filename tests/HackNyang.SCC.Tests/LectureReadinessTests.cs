@@ -147,7 +147,7 @@ public class DamagedInputTests
         var open = LectureSession.Open(s.Folder);
         Assert.Equal(2, open.Scenes.Count);
         open.Reorder(open.Scenes.AsEnumerable().Reverse().ToList());
-        Assert.Contains(broken, LectureSession.Open(s.Folder).Doc.Scenes);
+        Assert.Equal(broken, LectureSession.Open(s.Folder).Doc.Scenes[1]);
     });
 }
 
@@ -177,4 +177,102 @@ public class HandoverTests
         Exporter.ExportStudent("강의", scenes, Path.Combine(d.Path, "out"), true, false, (n, all) => seen.Add((n, all)));
         Assert.Equal(new[] { (1, 2), (2, 2) }, seen);
     });
+}
+
+public class ReviewFindingTests
+{
+    private static Scene Drawn(int objects = 1)
+    {
+        var scene = new Scene { Image = Img.Solid(8, 8, Colors.White) };
+        for (int i = 0; i < objects; i++) scene.Apply(st => st.Objects.Add(new RectAnnot { Id = scene.NewId(), Rect = new RectD(1, 1, 4, 4) }));
+        return scene;
+    }
+
+    [Fact]
+    public void One_scene_that_cannot_be_saved_does_not_stop_the_others() => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var s = LectureSession.Create(d.Path, "강의");
+        var scenes = Enumerable.Range(0, 3).Select(_ => Drawn()).ToList();
+        foreach (var x in scenes) s.Track(x);
+        foreach (var x in scenes) x.Apply(st => st.Objects.Add(new RectAnnot { Id = x.NewId(), Rect = new RectD(2, 2, 4, 4) }));
+        using (File.Open(Path.Combine(scenes[0].ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.Throws<IOException>(s.End);
+        var open = LectureSession.Open(s.Folder);
+        Assert.Equal(new[] { 1, 2, 2 }, open.Scenes.Select(x => x.State.Objects.Count));
+        Assert.NotNull(open.Doc.EndedAt);
+        s.End(); // 다시 끝내면 남은 장면이 저장된다
+        Assert.Equal(2, LectureSession.Open(s.Folder).Scenes[0].State.Objects.Count);
+    });
+
+    [Theory]
+    [InlineData("{ \"schemaVersion\": 1, \"pen\": {}, \"pen\": {} }")]
+    [InlineData("{ \"recall\": { \"a\": 1, \"a\": 2 } }")]
+    public void Settings_with_a_repeated_key_do_not_stop_the_app_from_starting(string json)
+    {
+        using var d = new TempDir();
+        var store = new SettingsStore(d.Path);
+        File.WriteAllText(store.FilePath, json);
+        Assert.NotNull(store.Load());
+        Assert.NotEmpty(Directory.GetFiles(d.Path, "settings.*-*.json"));
+        Assert.NotNull(new SettingsStore(d.Path).Load());
+    }
+
+    [Fact]
+    public void Empty_entry_among_drawings_is_ignored() =>
+        Assert.Empty(SceneSerializer.Deserialize("{ \"formatVersion\": 1, \"objects\": [null] }").Objects);
+
+    [Theory]
+    [InlineData(@"\\server\share\#Font")]
+    [InlineData("file://server/share/#Font")]
+    [InlineData("./#Font")]
+    public void Font_names_from_files_cannot_point_to_a_location(string font)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new SceneDocument { Objects = { new TextAnnot { Id = 1, Text = "가", Font = font } } }, SceneSerializer.Options);
+        var read = Assert.IsType<TextAnnot>(SceneSerializer.Deserialize(json).Objects.Single()).Font;
+        var settings = new AppSettings(); settings.Text.Font = font;
+        foreach (var f in new[] { read, settings.Normalize().Text.Font })
+        {
+            Assert.DoesNotContain("server", f);
+            Assert.DoesNotContain("#", f);
+        }
+    }
+
+    [Fact]
+    public void Same_screen_can_be_captured_after_its_project_was_deleted() => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var store = new RecallStore();
+        CaptureResult Shot() => new() { Image = Img.Solid(40, 30, Colors.SeaGreen), ScreenRect = new Int32Rect(0, 0, 40, 30), CapturedAt = DateTime.Now, Source = "monitor" };
+        var first = store.CreateScene(Shot());
+        first.Kept = true; store.Offer(first);
+        SceneSerializer.SaveToFolder(first, Path.Combine(d.Path, "scene"));
+        first.Pixels.Settle();
+        Directory.Delete(Path.Combine(d.Path, "scene"), true);
+        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+        Assert.Equal(40, store.CreateScene(Shot()).Image.PixelWidth);
+    });
+
+    [Fact]
+    public void Leaving_the_freeze_screen_always_has_a_key()
+    {
+        var s = new AppSettings();
+        s.Hotkeys.Annotation["exit"] = null;
+        Assert.Equal("Escape", s.Normalize().Hotkeys.Annotation["exit"]);
+    }
+
+    [Fact]
+    public void Student_markdown_shows_the_text_as_typed()
+    {
+        var md = Exporter.BuildMarkdown("수업", new List<Exporter.StudentScene>
+        {
+            new() { Title = @"C:\", Description = "ssh <user>@<host>\n# apt update\n\\\\server\\share\n**중요** `<b>`", Command = "echo '```' '~~~~'\n~~~~", Final = "images/001.png" },
+        });
+        Assert.Contains(@"ssh \<user>@\<host>", md);
+        Assert.Contains("\n\\# apt update", md.Replace("\r", ""));
+        Assert.Contains(@"\\\\server\\share", md);
+        Assert.Contains("**중요** `<b>`", md);
+        Assert.Contains(@"![C:\\](images/001.png)", md);
+        Assert.Contains("````", md);
+    }
 }

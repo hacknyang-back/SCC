@@ -179,6 +179,9 @@ public class LectureFlowTests
         Input.Keys(Input.Esc);
         Assert.True(Wait(() => _f.Freeze == null));
         Assert.True(Wait(() => _f.Ui(() => bar.IsVisible), 1500), "정지 판서가 끝나면 실시간 도구 모음이 돌아와야 함");
+        Thread.Sleep(300);
+        Input.Keys(Input.Esc); // 다음 Esc 는 강의 앱이 아니라 실시간 판서를 끝내야 한다
+        Assert.True(Wait(() => _f.Ui(() => !_f.App.LiveActive), 1500), "실시간 판서로 키보드가 돌아오지 않음");
         _f.AssertNoErrors();
     }
 
@@ -251,6 +254,93 @@ public class LectureFlowTests
             Assert.NotEqual(t, File.GetLastWriteTimeUtc(Directory.GetFiles(dir, "*.png").Single()));
         }
         finally { _f.Ui(() => { save.AutoSave = false; save.Folder = before; }); }
+    }
+
+    [Fact]
+    public void Text_being_typed_stays_in_its_own_scene_when_another_scene_is_opened()
+    {
+        var first = _f.OpenFreeze().CurrentScene;
+        Input.Keys((byte)'B');
+        Input.Drag(200, 300, 400, 400); // 비밀번호 가리기
+        Input.Keys(Input.Esc);
+        Wait(() => _f.Freeze == null);
+        var w = _f.OpenFreeze();
+        var second = w.CurrentScene;
+        Input.Keys((byte)'T');
+        Input.Click(500, 300);
+        Thread.Sleep(200);
+        Input.Keys((byte)'A');
+        _f.Ui(() => w.SwitchTo(first)); // 최근 장면 띠에서 고르기
+        Thread.Sleep(200);
+        Input.Keys(Input.Esc);
+        Assert.True(Wait(() => _f.Freeze == null));
+        Assert.IsType<RedactAnnot>(Assert.Single(first.State.Objects));
+        Assert.Equal("a", Assert.IsType<TextAnnot>(Assert.Single(second.State.Objects)).Text);
+        _f.AssertNoErrors();
+    }
+
+    [Fact]
+    public void Arrow_keys_come_back_to_the_screen_that_was_just_frozen()
+    {
+        _f.OpenFreeze();
+        Input.Drag(200, 300, 400, 300);
+        Input.Keys(Input.Esc);
+        Wait(() => _f.Freeze == null);
+        var w = _f.OpenFreeze();
+        var now = w.CurrentScene;
+        Input.Keys(0x25 /* ← */);
+        Assert.NotSame(now, _f.Ui(() => w.CurrentScene));
+        Input.Keys(0x27 /* → */);
+        Assert.Same(now, _f.Ui(() => w.CurrentScene));
+        _f.AssertNoErrors();
+    }
+
+    [Fact]
+    public void Freeze_screen_closes_when_its_monitor_is_gone()
+    {
+        var w = _f.OpenFreeze();
+        Input.Drag(200, 300, 400, 300);
+        void DisplayChanged() => Input.PostMessage((IntPtr)0xFFFF, 0x007E, (IntPtr)32, (IntPtr)((768 << 16) | 1024));
+        DisplayChanged();
+        Thread.Sleep(700);
+        Assert.NotNull(_f.Freeze); // 같은 모니터가 그대로면 판서를 이어 간다
+        _f.Ui(() => typeof(FreezeWindow).GetField("_monitor", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(w, Monitors.AtCursor() with { Bounds = new Int32Rect(5000, 0, 1920, 1080) }));
+        DisplayChanged();
+        Assert.True(Wait(() => _f.Freeze == null, 3000), "사라진 모니터에 정지 화면이 남음");
+        Assert.Single(_f.Ui(() => _f.App.Recall.Scenes));
+    }
+
+    [Fact]
+    public void Freezing_works_while_the_lecture_app_is_not_responding()
+    {
+        Window? stuck = null;
+        var shown = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        var t = new Thread(() =>
+        {
+            stuck = new Window { Title = "멈춘 앱", Left = 100, Top = 100, Width = 500, Height = 400, Topmost = true };
+            stuck.Show(); stuck.Activate();
+            NativeMethods.ForceForeground(new WindowInteropHelper(stuck).Handle);
+            shown.Set();
+            release.Wait(20000); // 메시지를 처리하지 않는다
+            stuck.Close();
+        }) { IsBackground = true };
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        shown.Wait();
+        Thread.Sleep(6000); // Windows 는 5초 뒤 응답 없음으로 본다
+        try
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            Input.Move(400, 400);
+            _f.Post(_f.App.Freeze);
+            Thread.Sleep(300);
+            Assert.True(Wait(() => _f.Freeze != null, 4000), "정지 화면이 뜨지 않음");
+            _f.Ui(() => { });
+            Assert.True(sw.ElapsedMilliseconds < 4000, $"{sw.ElapsedMilliseconds}ms");
+        }
+        finally { release.Set(); t.Join(5000); }
     }
 
     [Fact]
@@ -376,10 +466,12 @@ public class SessionAndSettingsTests
         Press(w, "판서 다시 편집");
         Thread.Sleep(900);
         Input.Drag(300, 300, 500, 300);
+        Input.Keys(Input.Ctrl, (byte)'K');
         Input.Keys(Input.Esc);
         Thread.Sleep(500);
         _f.Ui(() =>
         {
+            Assert.Empty(_f.App.Recall.Scenes); // 최근 장면에 들어가면 나중에 새 강의로 옮겨질 수 있다
             Assert.Empty(_f.App.Session!.Scenes);
             Assert.Equal(2, LectureSession.Open(folder).Scenes.Single().State.Objects.Count);
         });
@@ -402,7 +494,113 @@ public class SessionAndSettingsTests
     }
 
     [Fact]
-    public void Windows_logoff_saves_the_open_drawing_and_ends_the_lecture()
+    public void Lecture_that_cannot_be_saved_stays_open_for_another_try()
+    {
+        _f.Ui(_f.App.StartSession);
+        _f.OpenFreeze();
+        Input.Drag(200, 300, 400, 300);
+        var (folder, scene) = _f.Ui(() => (_f.App.Session!.Folder, _f.App.Session!.Scenes.Single()));
+        using (File.Open(Path.Combine(scene.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None)) // USB·동기화 폴더가 잠긴 상황
+        {
+            Input.Drag(200, 400, 400, 400);
+            Input.Keys(Input.Esc);
+            Wait(() => _f.Freeze == null);
+            _f.Ui(_f.App.EndSession);
+            Assert.True(_f.Ui(() => _f.App.SessionActive), "저장하지 못했는데 강의가 끝남");
+        }
+        _f.Ui(_f.App.EndSession);
+        Assert.False(_f.Ui(() => _f.App.SessionActive));
+        Assert.Equal(2, _f.Ui(() => LectureSession.Open(folder).Scenes.Single().State.Objects.Count));
+    }
+
+    [Fact]
+    public void Drawing_is_saved_while_the_freeze_screen_is_still_open()
+    {
+        string folder = _f.Ui(() => { _f.App.StartSession(); return _f.App.Session!.Folder; });
+        _f.OpenFreeze();
+        Input.Drag(200, 300, 400, 300);
+        Input.Drag(200, 400, 400, 400);
+        Input.Drag(200, 500, 400, 500);
+        Assert.True(Wait(() => _f.Ui(() => LectureSession.Open(folder).Scenes.Single().State.Objects.Count) == 3, 8000), "화면을 떠나기 전에는 첫 획만 저장됨");
+        Assert.NotNull(_f.Freeze);
+        _f.AssertNoErrors();
+    }
+
+    [Fact]
+    public void Class_screen_keeps_responding_while_student_material_is_exported()
+    {
+        var root = Path.Combine(_f.Root, "projects");
+        var target = Path.Combine(_f.Root, "export-" + Guid.NewGuid().ToString("N")[..6]);
+        var w = _f.Ui(() =>
+        {
+            var noise = new byte[1920 * 1080 * 4];
+            new Random(1).NextBytes(noise);
+            for (int i = 3; i < noise.Length; i += 4) noise[i] = 255;
+            var img = System.Windows.Media.Imaging.BitmapSource.Create(1920, 1080, 96, 96, PixelFormats.Bgra32, null, noise, 1920 * 4);
+            img.Freeze();
+            var p = LectureSession.Create(root, "긴 강의");
+            for (int n = 0; n < 2; n++)
+            {
+                var s = new Scene { Image = img };
+                for (int i = 0; i < 12; i++) s.Apply(st => st.Objects.Add(new RectAnnot { Id = s.NewId(), Rect = new RectD(5 + i * 9, 5, 40, 40) }));
+                p.Track(s);
+            }
+            p.End();
+            _f.App.OpenSessionManager(p.Folder);
+            return Field<SessionWindow>(_f.App, "_sessionWindow")!;
+        });
+        Thread.Sleep(1500);
+        object? result = null;
+        bool returned = false;
+        _f.Post(() =>
+        {
+            var scenes = Field<LectureSession>(w, "_project")!.Scenes.ToList();
+            result = typeof(SessionWindow).GetMethod("RunExport", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(w, new object[] { "긴 강의", scenes, target, true, true });
+            returned = true;
+        });
+        long worst = 0;
+        Assert.True(Wait(() =>
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            _f.Ui(() => { });
+            worst = Math.Max(worst, sw.ElapsedMilliseconds);
+            return returned && result is not System.Threading.Tasks.Task { IsCompleted: false };
+        }, 60000), "내보내기가 끝나지 않음");
+        Assert.True(File.Exists(Path.Combine(target, "index.html")));
+        Assert.True(worst < 700, $"내보내는 동안 화면이 {worst}ms 멈춤");
+        _f.AssertNoErrors();
+    }
+
+    [Fact]
+    public void Lecture_that_cannot_be_opened_does_not_leave_the_previous_one_selected_for_export()
+    {
+        var root = Path.Combine(_f.Root, "projects");
+        var (good, bad) = _f.Ui(() =>
+        {
+            var g = LectureSession.Create(root, "정상 강의");
+            var s = new Scene { Image = HackNyang.SCC.Capture.ScreenCapturer.CaptureVirtualScreen().Image };
+            g.Track(s); g.End();
+            var b = LectureSession.Create(root, "손상된 강의");
+            File.WriteAllText(Path.Combine(b.Folder, "project.json"), "{");
+            _f.App.OpenSessionManager(g.Folder);
+            return (g.Folder, b.Folder);
+        });
+        Thread.Sleep(400);
+        _f.Ui(() =>
+        {
+            var w = Field<SessionWindow>(_f.App, "_sessionWindow")!;
+            Assert.Equal(good, Field<LectureSession>(w, "_project")!.Folder);
+            var list = Field<ListBox>(w, "_projects")!;
+            list.SelectedItem = list.Items.Cast<ListBoxItem>().Single(i => (string)i.Tag == bad);
+            Assert.Null(Field<LectureSession>(w, "_project"));
+            Assert.Empty(Field<ListBox>(w, "_scenes")!.Items);
+        });
+        Directory.Delete(bad, true);
+    }
+
+    [Fact]
+    public void Saving_for_logoff_keeps_the_open_drawing_and_ends_the_lecture()
     {
         string folder = _f.Ui(() => { _f.App.StartSession(); return _f.App.Session!.Folder; });
         _f.OpenFreeze();
@@ -434,7 +632,7 @@ public class SessionAndSettingsTests
     }
 
     [Fact]
-    public void Imported_settings_can_swap_two_global_shortcuts()
+    public void Two_global_shortcuts_can_be_swapped()
     {
         var g = _f.App.Settings.Hotkeys.Global;
         _f.Ui(() =>
