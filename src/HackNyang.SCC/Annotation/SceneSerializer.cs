@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -63,6 +64,8 @@ public static class SceneSerializer
         if (doc.FormatVersion > SceneDocument.CurrentFormat)
             throw new InvalidDataException($"더 새 버전 SCC 의 장면 데이터입니다(format {doc.FormatVersion}). 이 버전에서는 열기만 하고 덮어쓰지 않습니다.");
         doc.Objects ??= new List<Annot>();
+        doc.Objects.RemoveAll(o => o == null);
+        foreach (var t in doc.Objects.OfType<TextAnnot>()) t.Font = FontNames.Clean(t.Font);
         return doc;
     }
 

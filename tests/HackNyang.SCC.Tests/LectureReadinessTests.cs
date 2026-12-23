@@ -243,14 +243,15 @@ public class ReviewFindingTests
     {
         using var d = new TempDir();
         var store = new RecallStore();
-        CaptureResult Shot() => new() { Image = Img.Solid(40, 30, Colors.SeaGreen), ScreenRect = new Int32Rect(0, 0, 40, 30), CapturedAt = DateTime.Now, Source = "monitor" };
+        CaptureResult Shot() => new() { Image = Img.Solid(800, 30, Colors.SeaGreen), ScreenRect = new Int32Rect(0, 0, 800, 30), CapturedAt = DateTime.Now, Source = "monitor" };
         var first = store.CreateScene(Shot());
         first.Kept = true; store.Offer(first);
         SceneSerializer.SaveToFolder(first, Path.Combine(d.Path, "scene"));
         first.Pixels.Settle();
         Directory.Delete(Path.Combine(d.Path, "scene"), true);
         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
-        Assert.Equal(40, store.CreateScene(Shot()).Image.PixelWidth);
+        Assert.Throws<IOException>(() => first.Image); // 원본을 되살릴 수 없는 상황이 맞는지
+        Assert.Equal(800, store.CreateScene(Shot()).Image.PixelWidth);
     });
 
     [Fact]
@@ -260,6 +261,18 @@ public class ReviewFindingTests
         s.Hotkeys.Annotation["exit"] = null;
         Assert.Equal("Escape", s.Normalize().Hotkeys.Annotation["exit"]);
     }
+
+    [Fact]
+    public void Export_copy_is_independent_and_has_no_private_notes() => Sta.Run(() =>
+    {
+        var scene = Drawn(2);
+        scene.Notes = "강사만 보는 메모"; scene.Title = "제목";
+        var copy = Exporter.Snapshot(scene);
+        scene.State.Objects.Clear();
+        Assert.Equal(2, copy.State.Objects.Count);
+        Assert.Equal("제목", copy.Title);
+        Assert.Equal("", copy.Notes);
+    });
 
     [Fact]
     public void Student_markdown_shows_the_text_as_typed()

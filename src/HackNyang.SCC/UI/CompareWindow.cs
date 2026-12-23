@@ -9,6 +9,7 @@ using HackNyang.SCC.Annotation;
 using HackNyang.SCC.Native;
 using HackNyang.SCC.Overlay;
 using HackNyang.SCC.Theme;
+using Microsoft.Win32;
 
 namespace HackNyang.SCC.UI;
 
@@ -78,6 +79,9 @@ public sealed class CompareWindow : Window
             NativeMethods.SetWindowPos(h, NativeMethods.HWND_TOPMOST, b.X, b.Y, b.Width, b.Height, NativeMethods.SWP_SHOWWINDOW);
         };
         Loaded += (_, _) => { NativeMethods.ForceForeground(new WindowInteropHelper(this).Handle); Activate(); };
+        EventHandler displayChanged = (_, _) => Dispatcher.BeginInvoke(() => { if (IsLoaded && !Monitors.Exists(_monitor.Bounds)) Close(); });
+        SystemEvents.DisplaySettingsChanged += displayChanged;
+        Closed += (_, _) => SystemEvents.DisplaySettingsChanged -= displayChanged;
         Closed += (_, _) => { if (_returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo)) NativeMethods.ForceForeground(_returnTo); };
     }
 

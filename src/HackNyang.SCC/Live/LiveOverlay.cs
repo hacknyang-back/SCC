@@ -132,6 +132,10 @@ public sealed class LiveOverlay
         foreach (var w in new[] { _surface, _bar }) if (w != null) yield return new WindowInteropHelper(w).Handle;
     }
 
+    /// <summary>그리는 중이면 키보드(Esc, Ctrl+Z)를 받아야 할 창. 조작·레이저 모드면 null.</summary>
+    public IntPtr? KeyboardTarget =>
+        _surface != null && _mode == LiveMode.Draw && _tool != LiveTool.Laser ? new WindowInteropHelper(_surface).Handle : null;
+
     // ───────────── 모드 ─────────────
 
     private void ApplyMode()

@@ -106,11 +106,19 @@ public sealed class LectureSession
         SaveProject();
     }
 
+    /// <summary>저장하지 못한 장면이 있어도 나머지는 모두 저장하고, 그다음에 예외로 알린다. 다시 부르면 남은 장면만 저장한다.</summary>
     public void End()
     {
         Doc.EndedAt = DateTime.Now;
-        foreach (var s in Scenes.Where(s => s.Dirty)) SaveScene(s);
+        int failed = 0;
+        Exception? first = null;
+        foreach (var s in Scenes.Where(s => s.Dirty).ToList())
+        {
+            try { SaveScene(s); }
+            catch (Exception ex) { failed++; first ??= ex; }
+        }
         SaveProject();
+        if (first != null) throw new IOException($"장면 {failed}개를 저장하지 못했습니다. ({first.Message})", first);
         Log.Info("세션 종료: " + Folder);
     }
 

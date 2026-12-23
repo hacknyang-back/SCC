@@ -15,6 +15,7 @@ using HackNyang.SCC.Capture;
 using HackNyang.SCC.Core;
 using HackNyang.SCC.Native;
 using HackNyang.SCC.Theme;
+using Microsoft.Win32;
 
 namespace HackNyang.SCC.Overlay;
 
@@ -29,6 +30,7 @@ public sealed class FreezeWindow : Window
 {
     private readonly IAppHost _host;
     private readonly MonitorInfo _monitor;
+    private readonly Scene _opened; // 이 창을 열 때의 장면
     private readonly IntPtr _returnTo;
     private FreezeMode _mode;
     private Scene _scene;
@@ -89,7 +91,7 @@ public sealed class FreezeWindow : Window
     public FreezeWindow(IAppHost host, MonitorInfo monitor, Scene scene, FreezeMode mode, IntPtr returnTo,
         List<WindowEnumerator.WindowItem>? windows = null)
     {
-        _host = host; _monitor = monitor; _scene = scene; _mode = mode; _returnTo = returnTo;
+        _host = host; _monitor = monitor; _scene = _opened = scene; _mode = mode; _returnTo = returnTo;
         _windows = windows ?? new List<WindowEnumerator.WindowItem>();
         _color = S.Pen.Color;
 
@@ -159,7 +161,14 @@ public sealed class FreezeWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         NativeMethods.AddExStyle(hwnd, NativeMethods.WS_EX_TOOLWINDOW);
         PlaceOnMonitor();
+        SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
     }
+
+    /// <summary>빔프로젝터가 빠지거나 해상도가 바뀌면 보이지 않는 정지 화면이 단축키를 막지 않게 끝낸다. 판서는 최근 장면에 남는다.</summary>
+    private void OnDisplayChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() =>
+    {
+        if (!_closing && !Monitors.Exists(_monitor.Bounds)) Finish();
+    });
 
     private void PlaceOnMonitor()
     {
@@ -1125,6 +1134,8 @@ public sealed class FreezeWindow : Window
     private List<Scene> SceneList()
     {
         var list = _host.Recall.Scenes.ToList();
+        // 아직 그리지 않은 화면이나 다시 편집 중인 지난 강의 장면도 ←/→ 로 돌아올 수 있어야 한다.
+        if (!list.Contains(_opened)) list.Add(_opened);
         if (!list.Contains(_scene)) list.Add(_scene);
         return list;
     }
@@ -1146,6 +1157,7 @@ public sealed class FreezeWindow : Window
         if (target == _scene) return;
         try { _ = target.Image; }
         catch (Exception ex) { ShowToast(ex.Message, 3); return; }
+        FinishInput(); // 그리던 것과 입력하던 글자는 원래 장면에 남긴다
         var leaving = _scene;
         _host.OnSceneLeft(leaving);
         if (!leaving.HasAnnotations && !leaving.Kept && _host.Recall.Contains(leaving) && !leaving.EverAnnotated) _host.Recall.Remove(leaving);
@@ -1163,7 +1175,6 @@ public sealed class FreezeWindow : Window
     {
         _scene.Kept = !_scene.Kept;
         _scene.Dirty = true;
-        if (_scene.Kept) _host.Recall.Offer(_scene);
         _host.OnSceneChanged(_scene);
         UpdateSceneButtons();
         ShowToast(_scene.Kept ? "이 장면을 보관합니다(최근 장면에 남김)" : "보관 해제", 1.2);
@@ -1175,8 +1186,19 @@ public sealed class FreezeWindow : Window
     {
         if (_closing) return;
         _closing = true;
-        CommitText();
+        FinishInput();
         Close();
+    }
+
+    /// <summary>그리던 획과 입력하던 글자를 확정한다. 여기서 실패해도 정지 화면은 닫혀야 한다.</summary>
+    private void FinishInput()
+    {
+        try
+        {
+            if (_dragging) EndDrag();
+            CommitText();
+        }
+        catch (Exception ex) { Log.Error("마지막 판서를 확정하지 못함", ex); }
     }
 
     /// <summary>Alt+F4 처럼 Finish 를 거치지 않고 닫혀도 그리던 것과 입력하던 글자를 남긴다.</summary>
@@ -1185,14 +1207,14 @@ public sealed class FreezeWindow : Window
         base.OnClosing(e);
         if (e.Cancel) return;
         _closing = true;
-        if (_dragging) EndDrag();
-        CommitText();
+        FinishInput();
     }
 
     protected override void OnClosed(EventArgs e)
     {
         base.OnClosed(e);
         _closing = true;
+        SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         _toastTimer?.Stop();
         if (_eraserSizeChanged) _host.Store.Save();
         if (_mode == FreezeMode.Annotate) _host.OnSceneLeft(_scene);

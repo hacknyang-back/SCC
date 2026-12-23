@@ -68,10 +68,12 @@ public sealed class SettingsStore
         }
 
         JsonNode? node;
+        int version;
         try
         {
             node = JsonNode.Parse(raw, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-            if (node is not JsonObject) throw new JsonException("최상위가 객체가 아님");
+            if (node is not JsonObject top) throw new JsonException("최상위가 객체가 아님");
+            version = ReadVersion(top); // 같은 키가 두 번 있으면 여기서 예외가 난다
         }
         catch (Exception ex)
         {
@@ -83,20 +85,16 @@ public sealed class SettingsStore
         }
 
         var obj = (JsonObject)node;
-        int version = ReadVersion(obj);
         if (version > AppSettings.CurrentSchemaVersion)
         {
             ReadOnlyNewerSchema = true;
             Log.Warn($"설정 스키마 {version} 은 이 버전({AppSettings.CurrentSchemaVersion})보다 새롭다. 덮어쓰지 않음.");
         }
-        else if (version < AppSettings.CurrentSchemaVersion)
-        {
-            MigrationBackup = PreserveCopy($"v{version}-backup");
-            obj = Migrate(obj, version);
-        }
+        else if (version < AppSettings.CurrentSchemaVersion) MigrationBackup = PreserveCopy($"v{version}-backup");
 
         try
         {
+            if (version < AppSettings.CurrentSchemaVersion) obj = Migrate(obj, version);
             Current = (obj.Deserialize<AppSettings>(JsonOptions) ?? new AppSettings()).Normalize();
         }
         catch (Exception ex)

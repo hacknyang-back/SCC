@@ -46,6 +46,9 @@ public static class Monitors
         return FromHandle(h) ?? All().First();
     }
 
+    /// <summary>같은 자리·크기의 모니터가 지금도 있는가.</summary>
+    public static bool Exists(Int32Rect bounds) => All().Any(m => m.Bounds.Equals(bounds));
+
     /// <summary>모든 모니터를 덮는 가상 화면(물리 픽셀).</summary>
     public static Int32Rect VirtualScreen()
     {

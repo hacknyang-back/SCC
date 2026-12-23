@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows.Media.Imaging;
 using HackNyang.SCC.Annotation;
 using HackNyang.SCC.Core;
@@ -97,6 +98,12 @@ public static class Exporter
         return new ExportResult(folder, student.Count, imageCount, files);
     }
 
+    /// <summary>내보내는 동안 판서를 이어 가도 섞이지 않는 사본. 강사 메모는 옮기지 않는다.</summary>
+    public static Scene Snapshot(Scene s) => new()
+    {
+        Pixels = s.Pixels, State = s.State.Clone(), Title = s.Title, Description = s.Description, Command = s.Command, Excluded = s.Excluded,
+    };
+
     /// <summary>보이는 판서 개수 visible 을 최대 max 단계로 나눈 누적 개수 목록(0 포함, 마지막=visible).</summary>
     public static List<int> FrameSteps(int visible, int max)
     {
@@ -124,22 +131,30 @@ public static class Exporter
     public static string BuildMarkdown(string projectName, IList<StudentScene> scenes)
     {
         var sb = new StringBuilder();
-        sb.Append("# ").AppendLine(OneLine(projectName)).AppendLine();
+        sb.Append("# ").AppendLine(MarkdownText(OneLine(projectName))).AppendLine();
         int i = 0;
         foreach (var s in scenes)
         {
             i++;
-            sb.Append("## ").Append(i).Append(". ").AppendLine(OneLine(s.Title)).AppendLine();
-            if (s.Description.Length > 0) sb.AppendLine(s.Description).AppendLine();
+            sb.Append("## ").Append(i).Append(". ").AppendLine(MarkdownText(OneLine(s.Title))).AppendLine();
+            if (s.Description.Length > 0) sb.AppendLine(MarkdownText(s.Description)).AppendLine();
             if (s.Command.Length > 0)
             {
-                var fence = s.Command.Contains("```") ? "~~~~" : "```";
+                int run = Regex.Matches(s.Command, "`+").Select(m => m.Length).DefaultIfEmpty(0).Max();
+                var fence = new string('`', Math.Max(3, run + 1));
                 sb.AppendLine(fence).AppendLine(s.Command).AppendLine(fence).AppendLine();
             }
-            sb.Append("![").Append(OneLine(s.Title).Replace("]", "\\]")).Append("](").Append(s.Final).AppendLine(")").AppendLine();
+            sb.Append("![").Append(MarkdownText(OneLine(s.Title)).Replace("[", "\\[").Replace("]", "\\]")).Append("](").Append(s.Final).AppendLine(")").AppendLine();
         }
         return sb.ToString();
     }
+
+    /// <summary>
+    /// 입력한 글자가 사라지거나 제목으로 바뀌지 않게 한다: &lt;user&gt;, \\서버\공유, "# apt update".
+    /// 굵게(**)나 `코드`처럼 일부러 쓴 표시는 그대로 둔다.
+    /// </summary>
+    private static string MarkdownText(string s) => Regex.Replace(s, @"(`+)[^`]+\1|[\\<]|&(?=#?\w+;)|(?<=^ {0,3})#(?=#{0,5}(\s|$))",
+        m => m.Value[0] == '`' ? m.Value : "\\" + m.Value, RegexOptions.Multiline);
 
     private static string OneLine(string s) => s.Replace("\r", " ").Replace("\n", " ").Trim();
 

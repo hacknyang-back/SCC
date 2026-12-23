@@ -24,12 +24,18 @@ public sealed class RecallStore
     public Scene CreateScene(CaptureResult cap)
     {
         var hash = Scene.HashPixels(cap.Image);
-        var twin = _scenes.FirstOrDefault(s => s.ImageHash == hash && Scene.SamePixels(s.Image, cap.Image));
+        var twin = _scenes.FirstOrDefault(s => s.ImageHash == hash && SameScreen(s, cap));
         return new Scene
         {
             Pixels = twin?.Pixels ?? new SceneImage(cap.Image), ImageHash = hash, CapturedAt = cap.CapturedAt, Source = cap.Source,
             ScreenRect = cap.ScreenRect, LooksBlack = cap.LooksBlack,
         };
+    }
+
+    private static bool SameScreen(Scene s, CaptureResult cap)
+    {
+        try { return Scene.SamePixels(s.Image, cap.Image); }
+        catch (Exception ex) { Core.Log.Warn("이전 장면을 비교하지 못함: " + ex.Message); return false; } // 원본 파일이 지워진 장면 때문에 새 캡처가 막히지 않게
     }
 
     public bool Contains(Scene s) => _scenes.Contains(s);

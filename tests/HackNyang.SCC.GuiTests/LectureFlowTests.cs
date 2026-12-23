@@ -573,6 +573,20 @@ public class SessionAndSettingsTests
     }
 
     [Fact]
+    public void Finished_export_does_not_lock_the_freeze_screen()
+    {
+        _f.Ui(() => _f.App.OpenSessionManager());
+        Thread.Sleep(400);
+        var w = _f.Ui(() => Field<SessionWindow>(_f.App, "_sessionWindow")!);
+        _f.OpenFreeze();
+        _f.Post(() => Call(w, "ShowExported", new Exporter.ExportResult(_f.Root, 1, 1, new()), true));
+        Thread.Sleep(500);
+        Input.Keys(Input.Esc);
+        Assert.True(Wait(() => _f.Freeze == null, 1500), "내보내기 확인 창 때문에 정지 화면이 닫히지 않음");
+        _f.AssertNoErrors();
+    }
+
+    [Fact]
     public void Lecture_that_cannot_be_opened_does_not_leave_the_previous_one_selected_for_export()
     {
         var root = Path.Combine(_f.Root, "projects");

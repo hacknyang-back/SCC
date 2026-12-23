@@ -71,7 +71,7 @@ public sealed class AppSettings
         Number.Text = Color(Number.Text, d.Number.Text);
         Text.Color = Color(Text.Color, d.Text.Color);
         Text.SizeDip = Clamp(Text.SizeDip, 10, 120);
-        Text.Font = string.IsNullOrWhiteSpace(Text.Font) ? d.Text.Font : Text.Font;
+        Text.Font = FontNames.Clean(Text.Font, d.Text.Font);
         Text.BackColor = Color(Text.BackColor, d.Text.BackColor);
         Outline.Color = Color(Outline.Color, d.Outline.Color);
         Outline.WidthDip = Clamp(Outline.WidthDip, 0.5, 6);
@@ -94,6 +94,7 @@ public sealed class AppSettings
             if (!HotkeyActions.DefaultAnnotation.ContainsKey(key)) Hotkeys.Annotation.Remove(key);
         foreach (var key in Hotkeys.Annotation.Keys.ToList())
             if (Hotkeys.Annotation[key] is { } g && !HotkeyGesture.TryParse(g, out _)) Hotkeys.Annotation[key] = HotkeyActions.DefaultAnnotation[key];
+        Hotkeys.Annotation["exit"] ??= HotkeyActions.DefaultAnnotation["exit"]; // 정지 화면을 나갈 키는 늘 있어야 한다
         Hotkeys.Global.Freeze = ValidOrNull(Hotkeys.Global.Freeze);
         Hotkeys.Global.Region = ValidOrNull(Hotkeys.Global.Region);
         Hotkeys.Global.Live = ValidOrNull(Hotkeys.Global.Live);

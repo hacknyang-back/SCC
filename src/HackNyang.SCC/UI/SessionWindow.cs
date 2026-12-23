@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -158,6 +159,8 @@ public sealed class SessionWindow : Window
         }
         catch (Exception ex)
         {
+            _project = null; // 이전 강의가 남아 있으면 그것이 내보내진다
+            RefreshScenes();
             _detail.Content = Empty("프로젝트를 열지 못했습니다", ex.Message);
             return;
         }
@@ -302,9 +305,9 @@ public sealed class SessionWindow : Window
         var project = _project;
         try
         {
-            _app.EditScene(s, () =>
+            // 편집하는 동안 다른 강의를 골랐더라도 원래 강의에 저장한다.
+            _app.EditScene(s, () => project?.SaveScene(s), () =>
             {
-                // 편집하는 동안 다른 강의를 골랐더라도 원래 강의에 저장한다.
                 try { if (s.Dirty) project?.SaveScene(s); }
                 catch (Exception ex) { _status.Text = "저장 실패: " + ex.Message; }
                 if (_project == project) { RefreshScenes(s); ShowDetail(); }
@@ -321,7 +324,7 @@ public sealed class SessionWindow : Window
         return Full(path).StartsWith(Full(folder), StringComparison.OrdinalIgnoreCase);
     }
 
-    private void Export(bool md, bool html)
+    private async void Export(bool md, bool html)
     {
         if (_project == null) return;
         SaveCurrent();
@@ -344,13 +347,8 @@ public sealed class SessionWindow : Window
         try
         {
             var name = FileNaming.Sanitize($"{_project.Doc.Name}_학생용_{DateTime.Now:yyyyMMdd_HHmm}");
-            var result = RunExport(_project.Doc.Name, scenes, Path.Combine(dlg.FolderName, name), md, html);
-            _status.Text = $"내보냄: 장면 {result.Scenes}, 이미지 {result.Images}";
-            int r = SccDialog.Show("학생용 교재를 만들었습니다",
-                $"{result.Folder}\n\n장면 {result.Scenes}개 · 이미지 {result.Images}장\n강사 메모·가리기 전 원본·편집용 데이터는 넣지 않았습니다.",
-                html ? new[] { "폴더 열기", "HTML 열기", "닫기" } : new[] { "폴더 열기", "닫기" });
-            if (r == 0) OpenInExplorer(result.Folder);
-            else if (r == 1 && html) Process.Start(new ProcessStartInfo(Path.Combine(result.Folder, "index.html")) { UseShellExecute = true });
+            var result = await RunExport(_project.Doc.Name, scenes, Path.Combine(dlg.FolderName, name), md, html);
+            ShowExported(result, html);
         }
         catch (Exception ex)
         {
@@ -359,21 +357,53 @@ public sealed class SessionWindow : Window
         }
     }
 
-    /// <summary>장면마다 진행 상황을 그린다. 그동안의 클릭은 받지 않는다(같은 내보내기가 겹치지 않게).</summary>
-    private Exporter.ExportResult RunExport(string name, List<Scene> scenes, string target, bool md, bool html)
+    private void ShowExported(Exporter.ExportResult result, bool html)
     {
-        var root = (UIElement)Content;
-        _exporting = true; root.IsEnabled = false;
-        Mouse.OverrideCursor = Cursors.Wait;
+        _status.Text = $"내보냄: 장면 {result.Scenes}, 이미지 {result.Images}";
+        if (_app.OverlayOpen)
+        {
+            // 확인 창은 앱의 다른 창을 모두 잠근다. 판서 중에 띄우면 정지 화면을 닫을 수 없게 된다.
+            _app.Notify("학생용 교재를 만들었습니다", result.Folder);
+            return;
+        }
         try
         {
-            return Exporter.ExportStudent(name, scenes, target, md, html, (n, all) =>
-            {
-                _status.Text = $"내보내는 중 {n}/{all}";
-                Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
-            });
+            int r = SccDialog.Show("학생용 교재를 만들었습니다",
+                $"{result.Folder}\n\n장면 {result.Scenes}개 · 이미지 {result.Images}장\n강사 메모·가리기 전 원본·편집용 데이터는 넣지 않았습니다.",
+                html ? new[] { "폴더 열기", "HTML 열기", "닫기" } : new[] { "폴더 열기", "닫기" });
+            if (r == 0) OpenInExplorer(result.Folder);
+            else if (r == 1 && html) Process.Start(new ProcessStartInfo(Path.Combine(result.Folder, "index.html")) { UseShellExecute = true });
         }
-        finally { Mouse.OverrideCursor = null; root.IsEnabled = true; _exporting = false; }
+        catch (Exception ex)
+        {
+            Log.Error("만든 교재를 열지 못함", ex);
+        }
+    }
+
+    /// <summary>학생용 교재를 만드는 중이다(이 창을 닫거나 앱을 끝낼 수 없다).</summary>
+    public bool Exporting => _exporting;
+
+    /// <summary>작업 스레드에서 만든다. 그동안 이 창만 잠기고, 강의 화면의 판서와 단축키는 그대로 쓸 수 있다.</summary>
+    private async Task<Exporter.ExportResult> RunExport(string name, List<Scene> scenes, string target, bool md, bool html)
+    {
+        var root = (UIElement)Content;
+        _exporting = true; root.IsEnabled = false; Cursor = Cursors.Wait;
+        try
+        {
+            var copies = scenes.Select(Exporter.Snapshot).ToList();
+            var done = new TaskCompletionSource<Exporter.ExportResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            PixelTools.RunInBackground(() =>
+            {
+                try
+                {
+                    done.SetResult(Exporter.ExportStudent(name, copies, target, md, html,
+                        (n, all) => Dispatcher.BeginInvoke(() => _status.Text = $"내보내는 중 {n}/{all}")));
+                }
+                catch (Exception ex) { done.SetException(ex); }
+            });
+            return await done.Task;
+        }
+        finally { Cursor = null; root.IsEnabled = true; _exporting = false; }
     }
 
     private static UIElement Empty(string title, string text)
