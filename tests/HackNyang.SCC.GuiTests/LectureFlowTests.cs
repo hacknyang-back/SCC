@@ -449,6 +449,24 @@ public class SessionAndSettingsTests
     }
 
     [Fact]
+    public void Windows_fit_on_a_small_projector_screen()
+    {
+        _f.Ui(() => { _f.App.OpenSettings(); _f.App.OpenSessionManager(); });
+        Thread.Sleep(500);
+        foreach (var field in new[] { "_settingsWindow", "_sessionWindow" })
+        {
+            var (r, wa) = _f.Ui(() =>
+            {
+                NativeMethods.GetWindowRect(new WindowInteropHelper(Field<Window>(_f.App, field)!).Handle, out var x);
+                return (x, Monitors.AtCursor().WorkArea);
+            });
+            // 창 테두리의 보이지 않는 여백(8px 안팎)은 화면 밖이어도 된다.
+            Assert.True(r.Left >= wa.X - 9 && r.Top >= wa.Y - 1 && r.Right <= wa.X + wa.Width + 9 && r.Bottom <= wa.Y + wa.Height + 9,
+                $"{field}: {r.Left},{r.Top},{r.Right},{r.Bottom} 가 {wa} 밖으로 나감");
+        }
+    }
+
+    [Fact]
     public void Every_settings_page_opens()
     {
         foreach (var page in new[] { "general", "toolbar", "pen", "number", "mask", "hotkeys", "recall", "live", "about" })
