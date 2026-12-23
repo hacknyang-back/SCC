@@ -78,9 +78,10 @@ public sealed class LiveOverlay
         };
         _surface.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key == Key.Escape) Stop();
-            else if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control) _canvas?.Undo();
-            else if (e.Key is Key.OemOpenBrackets or Key.OemCloseBrackets && _tool == LiveTool.Eraser) ResizeEraser(e.Key == Key.OemCloseBrackets ? 1 : -1);
+            var key = HotkeyGesture.RealKey(e); // 한글 입력 상태에서도 같은 키로 읽는다
+            if (key == Key.Escape) Stop();
+            else if (key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control) _canvas?.Undo();
+            else if (key is Key.OemOpenBrackets or Key.OemCloseBrackets && _tool == LiveTool.Eraser) ResizeEraser(key == Key.OemCloseBrackets ? 1 : -1);
             else return;
             e.Handled = true;
         };
@@ -91,7 +92,8 @@ public sealed class LiveOverlay
         };
         _canvas.MouseDown += OnDown;
         _canvas.MouseMove += OnMove;
-        _canvas.MouseUp += OnUp;
+        _canvas.MouseUp += (_, e) => { if (e.ChangedButton == MouseButton.Left) EndStroke(); };
+        _canvas.LostMouseCapture += (_, _) => EndStroke(); // 다른 창이 마우스를 가져가도 그리던 획을 끝맺는다
         _canvas.FadesChanged += UpdateTimer;
         _surface.Closed += (_, _) => Stop();
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
@@ -116,6 +118,18 @@ public sealed class LiveOverlay
         _bar = null; _surface = null;
         Log.Info("실시간 판서 종료");
         Stopped?.Invoke();
+    }
+
+    /// <summary>정지 화면을 찍는 동안 도구 모음만 숨긴다. 그려 둔 판서는 그대로 찍힌다.</summary>
+    public void ShowBar(bool visible)
+    {
+        if (_bar != null && !_stopped) _bar.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
+    }
+
+    /// <summary>실시간 판서 창들의 핸들(포커스를 돌려줄 창을 고를 때 뺀다).</summary>
+    public IEnumerable<IntPtr> Handles()
+    {
+        foreach (var w in new[] { _surface, _bar }) if (w != null) yield return new WindowInteropHelper(w).Handle;
     }
 
     // ───────────── 모드 ─────────────
@@ -226,7 +240,7 @@ public sealed class LiveOverlay
     private void OnDown(object sender, MouseButtonEventArgs e)
     {
         if (_canvas == null) return;
-        if (e.ChangedButton == MouseButton.Right) { _mode = LiveMode.Interact; ApplyMode(); return; }
+        if (e.ChangedButton == MouseButton.Right) { EndStroke(); _mode = LiveMode.Interact; ApplyMode(); return; }
         if (e.ChangedButton != MouseButton.Left) return;
         var p = Pt.From(e.GetPosition(_canvas));
         if (_tool == LiveTool.Eraser)
@@ -265,12 +279,13 @@ public sealed class LiveOverlay
         _canvas.InvalidateVisual();
     }
 
-    private void OnUp(object sender, MouseButtonEventArgs e)
+    private void EndStroke()
     {
-        if (_canvas != null && _erasing != null) { _erasing = null; _canvas.ReleaseMouseCapture(); _canvas.DropEmptySnapshot(); return; }
-        if (_current == null || _canvas == null) return;
-        _canvas.ReleaseMouseCapture();
+        if (_canvas == null || _stopped) return;
+        if (_erasing != null) { _erasing = null; _canvas.ReleaseMouseCapture(); _canvas.DropEmptySnapshot(); return; }
+        if (_current == null) return;
         var a = _current; _current = null; _canvas.Preview = null;
+        _canvas.ReleaseMouseCapture();
         if (a is StrokeAnnot s && s.Points.Count == 1) s.Points.Add(new Pt(s.Points[0].X + 0.01, s.Points[0].Y));
         if (a is LineAnnot l && (l.P2 - l.P1).Length < 4) { _canvas.InvalidateVisual(); return; }
         _canvas.Add(a, fade: _tool == LiveTool.FadePen ? S.Live.FadeSeconds : 0);

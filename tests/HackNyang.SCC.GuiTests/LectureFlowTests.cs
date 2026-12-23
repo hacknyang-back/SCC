@@ -402,6 +402,23 @@ public class SessionAndSettingsTests
     }
 
     [Fact]
+    public void Windows_logoff_saves_the_open_drawing_and_ends_the_lecture()
+    {
+        string folder = _f.Ui(() => { _f.App.StartSession(); return _f.App.Session!.Folder; });
+        _f.OpenFreeze();
+        Input.Drag(200, 300, 400, 300);
+        Input.Keys((byte)'T');
+        Input.Click(300, 400);
+        Thread.Sleep(200);
+        Input.Keys((byte)'A');
+        _f.Ui(_f.App.SaveOpenWork); // Windows 로그오프 때 부르는 것과 같은 저장
+        var saved = _f.Ui(() => LectureSession.Open(folder));
+        Assert.NotNull(saved.Doc.EndedAt);
+        Assert.Equal(2, saved.Scenes.Single().State.Objects.Count);
+        _f.AssertNoErrors();
+    }
+
+    [Fact]
     public void Choosing_a_shortcut_does_not_start_listening_on_the_next_box()
     {
         _f.Ui(() => _f.App.OpenSettings("hotkeys"));

@@ -83,7 +83,7 @@ public sealed class SettingsStore
         }
 
         var obj = (JsonObject)node;
-        int version = obj["schemaVersion"]?.GetValueKind() == JsonValueKind.Number ? obj["schemaVersion"]!.GetValue<int>() : 0;
+        int version = ReadVersion(obj);
         if (version > AppSettings.CurrentSchemaVersion)
         {
             ReadOnlyNewerSchema = true;
@@ -110,6 +110,9 @@ public sealed class SettingsStore
         if (!ReadOnlyNewerSchema) Save();
         return Current;
     }
+
+    /// <summary>정수가 아닌 버전 표시는 0(표시 없음)으로 본다. 원본은 이전 버전과 같은 방식으로 보존된다.</summary>
+    private static int ReadVersion(JsonObject obj) => obj["schemaVersion"] is JsonValue v && v.TryGetValue(out int n) && n >= 0 ? n : 0;
 
     /// <summary>스키마 이전 버전 → 현재. v0(스키마 표시 없음)은 같은 구조로 본다.</summary>
     internal static JsonObject Migrate(JsonObject obj, int fromVersion)
@@ -194,7 +197,7 @@ public sealed class SettingsStore
         var node = JsonNode.Parse(File.ReadAllText(path, Encoding.UTF8),
             documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject
             ?? throw new InvalidDataException("설정 파일 형식이 아닙니다.");
-        int version = node["schemaVersion"]?.GetValueKind() == JsonValueKind.Number ? node["schemaVersion"]!.GetValue<int>() : 0;
+        int version = ReadVersion(node);
         if (version > AppSettings.CurrentSchemaVersion) throw new InvalidDataException("더 새 버전의 SCC 설정입니다.");
         if (version < AppSettings.CurrentSchemaVersion) node = Migrate(node, version);
         return (node.Deserialize<AppSettings>(JsonOptions) ?? new AppSettings()).Normalize();

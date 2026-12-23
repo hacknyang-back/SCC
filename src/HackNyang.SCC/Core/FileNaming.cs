@@ -18,7 +18,7 @@ public static class FileNaming
     public static string NextPath(string folder, string pattern, string extension, DateTime now)
     {
         extension = extension.StartsWith('.') ? extension : "." + extension;
-        bool hasSeq = Token.Matches(pattern).Any(m => m.Groups[1].Value == "seq");
+        bool hasSeq = Expand(pattern, now, 1) != Expand(pattern, now, 2); // 번호가 실제로 바뀔 때만 다음 번호를 찾는다
         if (!hasSeq)
             return Unique(Path.Combine(folder, Sanitize(Expand(pattern, now, 0)) + extension));
 
@@ -35,12 +35,19 @@ public static class FileNaming
         var fmt = m.Groups[2].Success ? m.Groups[2].Value : null;
         return m.Groups[1].Value switch
         {
-            "date" => now.ToString(fmt ?? "yyyyMMdd"),
-            "time" => now.ToString(fmt ?? "HHmmss"),
-            "seq" => seq.ToString(fmt ?? "000"),
+            "date" => Format(now, fmt, "yyyyMMdd"),
+            "time" => Format(now, fmt, "HHmmss"),
+            "seq" => Format(seq, fmt, "000"),
             _ => m.Value,
         };
     });
+
+    /// <summary>형식을 잘못 적어도 저장은 되어야 한다. 그때는 기본 형식을 쓴다.</summary>
+    private static string Format(IFormattable value, string? format, string fallback)
+    {
+        try { return value.ToString(format ?? fallback, null); }
+        catch (FormatException) { return value.ToString(fallback, null); }
+    }
 
     /// <summary>존재하지 않는 경로를 반환한다(name.png → name_2.png …).</summary>
     public static string Unique(string path)

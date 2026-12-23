@@ -30,6 +30,16 @@ public sealed class GlobalHotkeyManager : IDisposable
 
     public IReadOnlyDictionary<string, (int Id, HotkeyGesture Gesture)> Registered => _registered;
 
+    /// <summary>여러 키를 한꺼번에 바꿀 때, 다른 동작이 쓰려는 키를 먼저 놓아준다(두 키를 맞바꿀 수 있게).</summary>
+    public void ReleaseMoved(IReadOnlyDictionary<string, string?> wanted)
+    {
+        foreach (var (name, cur) in new Dictionary<string, (int Id, HotkeyGesture Gesture)>(_registered))
+            foreach (var (other, text) in wanted)
+                if (other != name && HotkeyGesture.TryParse(text, out var g) && g == cur.Gesture
+                    && !(HotkeyGesture.TryParse(wanted.GetValueOrDefault(name), out var keep) && keep == cur.Gesture))
+                { Remove(name); break; }
+    }
+
     /// <summary>이름에 키를 등록·교체한다. 실패하면 기존 키를 유지하고 오류 문장을 돌려준다.</summary>
     public bool TrySet(string name, string? gestureText, out string? error)
     {
@@ -42,6 +52,9 @@ public sealed class GlobalHotkeyManager : IDisposable
         if (!HotkeyGesture.TryParse(gestureText, out var g)) { error = $"'{gestureText}' 는 올바른 키 조합이 아닙니다."; return false; }
         if (!g.IsSuitableGlobal) { error = "전역 단축키에는 Ctrl·Alt·Shift·Win 중 하나를 함께 쓰거나 F키를 사용하세요."; return false; }
         if (_registered.TryGetValue(name, out var cur) && cur.Gesture == g) return true;
+
+        foreach (var (other, r) in _registered)
+            if (other != name && r.Gesture == g) { error = $"{g} 은(는) SCC 의 다른 동작이 쓰고 있습니다. 그 키를 먼저 바꾸세요."; return false; }
 
         int id = _nextId++;
         uint mods = NativeMethods.MOD_NOREPEAT;

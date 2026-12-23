@@ -55,8 +55,11 @@ public sealed class LectureSession
         var doc = JsonSerializer.Deserialize<ProjectDocument>(File.ReadAllText(path, Encoding.UTF8), SceneSerializer.Options)
                   ?? throw new InvalidDataException("project.json 이 비어 있습니다.");
         var s = new LectureSession(folder, doc) { ReadOnly = doc.FormatVersion > 1 };
+        doc.Scenes ??= new List<string>();
         foreach (var dir in doc.Scenes)
         {
+            // 폴더 이름만 받는다. 남에게 받은 프로젝트가 다른 위치의 파일을 가리키지 못하게 한다.
+            if (string.IsNullOrWhiteSpace(dir) || dir is "." or ".." || Path.GetFileName(dir) != dir) { Log.Warn("장면 폴더 이름이 올바르지 않음: " + dir); continue; }
             var full = Path.Combine(folder, "scenes", dir);
             try { s.Scenes.Add(SceneSerializer.LoadFromFolder(full)); }
             catch (Exception ex) { Log.Warn($"장면 열기 실패 {dir}: {ex.Message}"); }
@@ -95,7 +98,10 @@ public sealed class LectureSession
         if (ReadOnly) return;
         Scenes.Clear();
         Scenes.AddRange(ordered);
-        Doc.Scenes = Scenes.Select(s => Path.GetFileName(s.ProjectFolder!)).ToList();
+        // 열지 못한 장면은 화면에 없으므로 원래 자리에 그대로 둔다.
+        var names = new Queue<string>(Scenes.Select(s => Path.GetFileName(s.ProjectFolder!)));
+        var shown = names.ToHashSet();
+        Doc.Scenes = Doc.Scenes.Select(d => shown.Contains(d) ? names.Dequeue() : d).ToList();
         for (int i = 0; i < Scenes.Count; i++) { Scenes[i].Order = i; SaveScene(Scenes[i]); }
         SaveProject();
     }

@@ -37,6 +37,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     private TrayIcon? _tray;
     private GlobalHotkeyManager? _hotkeys;
     private FreezeWindow? _freeze;
+    private Scene? _editScene; // 세션 관리에서 다시 편집 중인 장면(지금 강의 기록에는 넣지 않는다)
     private LiveOverlay? _live;
     private SettingsWindow? _settingsWindow;
     private SessionWindow? _sessionWindow;
@@ -69,6 +70,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         else if (Store.ReadOnlyNewerSchema)
             _tray.Balloon("설정을 읽기 전용으로 열었습니다", "더 새 버전의 SCC 가 만든 설정이라 이 버전에서는 저장하지 않습니다.", warning: true);
 
+        if (Settings.General.LaunchAtLogin) AutoStart.Refresh();
         if (Settings.Session.StartOnLaunch) StartSession();
 
         if (!Settings.General.FirstRunDone) Dispatch(ShowWelcome);
@@ -89,7 +91,9 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         if (_hotkeys == null) return;
         _hotkeyErrors.Clear();
         var g = Settings.Hotkeys.Global;
-        foreach (var (name, value) in new[] { ("freeze", g.Freeze), ("region", g.Region), ("live", g.Live), ("recall", g.Recall) })
+        var wanted = new Dictionary<string, string?> { ["freeze"] = g.Freeze, ["region"] = g.Region, ["live"] = g.Live, ["recall"] = g.Recall };
+        _hotkeys.ReleaseMoved(wanted);
+        foreach (var (name, value) in wanted)
         {
             if (!_hotkeys.TrySet(name, value, out var err) && err != null) _hotkeyErrors[name] = err;
         }
@@ -137,7 +141,8 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         }
     }
 
-    private void Dispatch(Action a) => _app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+    /// <summary>화면 스레드에서 실행하고, 실패하면 기록만 하지 않고 사용자에게 알린다.</summary>
+    public void Dispatch(Action a) => _app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
     {
         try { a(); }
         catch (Exception ex)
@@ -147,13 +152,20 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         }
     }));
 
+    /// <summary>판서 중이던 장면과 강의 세션을 저장한다. 종료와 Windows 로그오프에서 함께 쓴다.</summary>
+    public void SaveOpenWork()
+    {
+        _freeze?.Finish();
+        _live?.Stop();
+        _sessionWindow?.SaveCurrent();
+        EndSession();
+    }
+
     public void Exit()
     {
         try
         {
-            _freeze?.Finish();
-            _live?.Stop();
-            EndSession();
+            SaveOpenWork();
             if (Settings.Recall.ClearOnExit) Recall.Clear();
         }
         catch (Exception ex) { Log.Error("종료 정리 실패", ex); }
@@ -196,8 +208,9 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         _busy = true;
         try
         {
-            var returnTo = NativeMethods.GetForegroundWindow();
-            if (delayMs > 0) await Task.Delay(delayMs); // 트레이 메뉴가 사라질 시간
+            if (_live != null) { _live.ShowBar(false); delayMs = Math.Max(delayMs, 60); } // 실시간 도구 모음은 정지 화면에 찍히지 않게
+            if (delayMs > 0) await Task.Delay(delayMs); // 트레이 메뉴·도구 모음이 화면에서 사라질 시간
+            var returnTo = ReturnTarget();
             var monitor = Monitors.AtCursor();
             List<WindowEnumerator.WindowItem>? windows = null;
             if (mode == FreezeMode.Window)
@@ -215,10 +228,33 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
                     "\n해당 앱의 자체 캡처 기능을 쓰거나 창을 바꾼 뒤 다시 시도하세요.", new[] { "확인" });
                 return;
             }
-            var scene = Recall.CreateScene(cap);
-            OpenFreeze(scene, monitor, mode, returnTo, windows, perfStart);
+            OpenFreeze(NewScene(cap), monitor, mode, returnTo, windows, perfStart);
         }
-        finally { _busy = false; }
+        catch (Exception ex)
+        {
+            Log.Error("정지 화면을 열지 못함", ex);
+            _tray?.Balloon("정지 화면을 열지 못했습니다", ex.Message, warning: true);
+        }
+        finally
+        {
+            _busy = false;
+            if (_freeze == null) _live?.ShowBar(true);
+        }
+    }
+
+    private Scene NewScene(CaptureResult cap)
+    {
+        var scene = Recall.CreateScene(cap);
+        scene.State.NumberStart = Settings.Number.Start;
+        return scene;
+    }
+
+    private IntPtr ReturnTarget()
+    {
+        var own = new List<IntPtr>();
+        if (_menuHost != null) own.Add(new WindowInteropHelper(_menuHost).Handle);
+        if (_live != null) own.AddRange(_live.Handles());
+        return WindowEnumerator.ReturnTarget(own);
     }
 
     private static bool Intersects(Int32Rect a, Int32Rect b) =>
@@ -234,9 +270,31 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     {
         var w = new FreezeWindow(this, monitor, scene, mode, returnTo, windows);
         _freeze = w;
-        w.Finished += f => { if (_freeze == f) _freeze = null; CompactMemory(); };
+        w.Finished += f =>
+        {
+            if (_freeze == f) _freeze = null;
+            _live?.ShowBar(true);
+            CompactMemory();
+        };
         if (perfStart != 0) w.ContentRendered += (_, _) => Log.Info($"정지 화면 표시 {Stopwatch.GetElapsedTime(perfStart).TotalMilliseconds:0}ms");
-        w.Show();
+        try { w.Show(); }
+        catch
+        {
+            _freeze = null; // 남겨 두면 다음 호출이 모두 막힌다
+            try { w.Close(); } catch { }
+            throw;
+        }
+    }
+
+    /// <summary>세션 관리에서 저장된 장면을 다시 편집한다. 지금 기록 중인 강의나 최근 장면에는 넣지 않는다.</summary>
+    public bool EditScene(Scene scene, Action finished)
+    {
+        if (!CanStartCapture()) return false;
+        _editScene = scene;
+        try { OpenFreeze(scene, Monitors.AtCursor(), FreezeMode.Annotate, IntPtr.Zero); }
+        catch { _editScene = null; throw; }
+        _freeze!.Finished += _ => { _editScene = null; finished(); };
+        return true;
     }
 
     /// <summary>판서 없이 Recall 의 최근 장면을 연다(새 캡처를 만들지 않는다).</summary>
@@ -251,14 +309,14 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         }
         try { _ = last.Image; }
         catch (Exception ex) { _tray?.Balloon("장면을 열지 못했습니다", ex.Message, warning: true); return; }
-        OpenFreeze(last, Monitors.AtCursor(), FreezeMode.Annotate, NativeMethods.GetForegroundWindow());
+        OpenFreeze(last, Monitors.AtCursor(), FreezeMode.Annotate, ReturnTarget());
     }
 
     public void AnnotateCapture(BitmapSource image, MonitorInfo monitor, IntPtr returnTo, string source)
     {
         var cap = new CaptureResult { Image = image, ScreenRect = new Int32Rect(0, 0, image.PixelWidth, image.PixelHeight), CapturedAt = DateTime.Now, Source = source };
-        var scene = Recall.CreateScene(cap);
-        _app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => OpenFreeze(scene, monitor, FreezeMode.Annotate, returnTo)));
+        var scene = NewScene(cap);
+        Dispatch(() => { if (CanStartCapture()) OpenFreeze(scene, monitor, FreezeMode.Annotate, returnTo); });
     }
 
     private DispatcherTimer? _compactTimer;
@@ -296,8 +354,9 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public void OnSceneChanged(Scene scene)
     {
+        if (scene == _editScene) return;
         Recall.Offer(scene, scene);
-        if (Session != null && Settings.Session.RecordOnFirstStroke && (scene.HasAnnotations || scene.Kept) && !Session.Contains(scene))
+        if (Session != null && (scene.Kept || (Settings.Session.RecordOnFirstStroke && scene.HasAnnotations)) && !Session.Contains(scene))
         {
             try { Session.Track(scene); }
             catch (Exception ex) { _freeze?.ShowToast("세션 저장 실패: " + ex.Message, 3); }
@@ -306,18 +365,21 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public void OnSceneLeft(Scene scene)
     {
-        Recall.Offer(scene, scene);
+        if (scene != _editScene) Recall.Offer(scene, scene);
         if (Session != null && Session.Contains(scene) && scene.Dirty)
         {
             try { Session.SaveScene(scene); } catch (Exception ex) { Log.Error("세션 장면 저장 실패", ex); }
         }
-        if (Settings.Save.AutoSave && scene.HasAnnotations)
+        bool saved = scene.AutoSavedPath != null && File.Exists(scene.AutoSavedPath);
+        if (Settings.Save.AutoSave && scene.HasAnnotations && !(saved && scene.AutoSavedRevision == scene.Revision))
         {
             try
             {
+                int revision = scene.Revision;
                 var bmp = Renderer.Flatten(scene.Image, scene.State);
-                if (scene.AutoSavedPath is { } path && File.Exists(path)) SceneSerializer.SavePng(bmp, path);
-                else if (SaveImage(bmp, false, out _) is { } p) scene.AutoSavedPath = p;
+                if (saved) SceneSerializer.SavePng(bmp, scene.AutoSavedPath!);
+                else scene.AutoSavedPath = SaveImage(bmp, false, out _);
+                if (scene.AutoSavedPath != null) scene.AutoSavedRevision = revision; // 실패하면 다음에 떠날 때 다시 저장한다
             }
             catch (Exception ex) { Log.Error("자동 저장 실패", ex); }
         }
@@ -409,7 +471,8 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         if (_freeze != null) _freeze.Finish();
         _live = new LiveOverlay(this, Monitors.AtCursor());
         _live.Stopped += () => { _live = null; CompactMemory(); };
-        _live.Start();
+        try { _live.Start(); }
+        catch { _live?.Stop(); throw; }
     }
 
     public bool LiveActive => _live != null;
@@ -426,6 +489,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
             Session = LectureSession.Create(ProjectsRoot);
             UpdateTrayTip();
             _tray?.Balloon("강의 세션 기록 시작", $"판서한 장면이 '{Session.Doc.Name}' 프로젝트에 저장됩니다.");
+            _sessionWindow?.SessionChanged();
         }
         catch (Exception ex)
         {
@@ -441,6 +505,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         try { s.End(); } catch (Exception ex) { Log.Error("세션 종료 저장 실패", ex); }
         UpdateTrayTip();
         _tray?.Balloon("강의 세션 종료", $"장면 {s.Scenes.Count}개를 저장했습니다. 트레이 > 강의 세션 관리에서 정리·내보내기 할 수 있습니다.");
+        _sessionWindow?.SessionChanged();
     }
 
     public void OpenSessionManager(string? folder = null)

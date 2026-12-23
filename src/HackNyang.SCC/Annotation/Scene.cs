@@ -101,9 +101,14 @@ public sealed class Scene
     public int Order { get; set; }
     /// <summary>세션 프로젝트에 기록된 폴더(없으면 null).</summary>
     public string? ProjectFolder { get; set; }
-    public bool Dirty { get; set; }
+    private bool _dirty;
+    /// <summary>저장할 변경이 있다.</summary>
+    public bool Dirty { get => _dirty; set { _dirty = value; if (value) Revision++; } }
+    /// <summary>바뀔 때마다 커진다. 같은 내용을 다시 그리거나 저장하지 않는 데 쓴다.</summary>
+    public int Revision { get; private set; }
     /// <summary>자동 저장한 파일(다시 떠날 때 같은 파일을 갱신한다).</summary>
     public string? AutoSavedPath { get; set; }
+    public int AutoSavedRevision { get; set; } = -1;
 
     public int PixelWidth => Pixels.Width;
     public int PixelHeight => Pixels.Height;

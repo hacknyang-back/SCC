@@ -22,6 +22,8 @@ public sealed class CompareWindow : Window
     private BitmapSource _leftImg = null!, _rightImg = null!;
     private readonly Image _imgL = new() { Stretch = Stretch.Uniform };
     private readonly Image _imgR = new() { Stretch = Stretch.Uniform };
+    // 배율은 칸 전체 크기의 판에 건다. 그림에 직접 걸면 가운데 정렬 여백만큼 마우스 위치가 어긋난다.
+    private readonly Grid _zoomL = new(), _zoomR = new();
     private readonly TextBlock _capL = new(), _capR = new();
     private readonly TextBlock _toast = new() { Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
     private Matrix _m = Matrix.Identity;
@@ -59,8 +61,8 @@ public sealed class CompareWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
-        _paneL = Pane(_imgL, _capL, "이전");
-        _paneR = Pane(_imgR, _capR, "이후");
+        _paneL = Pane(_imgL, _zoomL, _capL);
+        _paneR = Pane(_imgR, _zoomR, _capR);
         Grid.SetColumn(_paneR, 2);
         grid.Children.Add(_paneL);
         grid.Children.Add(_paneR);
@@ -79,7 +81,7 @@ public sealed class CompareWindow : Window
         Closed += (_, _) => { if (_returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo)) NativeMethods.ForceForeground(_returnTo); };
     }
 
-    private Grid Pane(Image img, TextBlock cap, string label)
+    private Grid Pane(Image img, Grid zoom, TextBlock cap)
     {
         var g = new Grid { ClipToBounds = true, Background = new SolidColorBrush(Color.FromRgb(0x16, 0x18, 0x1D)) };
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -90,7 +92,8 @@ public sealed class CompareWindow : Window
         g.Children.Add(cap);
         var host = new Grid { ClipToBounds = true, Background = Brushes.Transparent };
         RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-        host.Children.Add(img);
+        zoom.Children.Add(img);
+        host.Children.Add(zoom);
         Grid.SetRow(host, 1);
         g.Children.Add(host);
         host.MouseWheel += (_, e) =>
@@ -113,14 +116,15 @@ public sealed class CompareWindow : Window
             ApplyZoom();
         };
         host.MouseUp += (_, _) => { _pan = null; host.ReleaseMouseCapture(); };
+        host.LostMouseCapture += (_, _) => _pan = null;
         return g;
     }
 
     private void ApplyZoom()
     {
         var t = new MatrixTransform(_m);
-        _imgL.RenderTransform = t;
-        _imgR.RenderTransform = t;
+        _zoomL.RenderTransform = t;
+        _zoomR.RenderTransform = t;
     }
 
     private void Render()

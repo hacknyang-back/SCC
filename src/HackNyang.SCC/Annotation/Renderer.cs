@@ -17,7 +17,7 @@ public static class Renderer
 {
     private static readonly Dictionary<string, SolidColorBrush> Brushes = new();
     // 약한 표: 모자이크를 쓴 화면 원본이 캐시 때문에 메모리에 남지 않게 한다.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BitmapSource, Dictionary<(RectD, double), BitmapSource>> MosaicCache = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BitmapSource, Dictionary<(Int32Rect, double), BitmapSource>> MosaicCache = new();
     private static readonly CultureInfo Ko = new("ko-KR");
 
     public static SolidColorBrush Brush(string hex, double opacity = 1)
@@ -63,33 +63,40 @@ public static class Renderer
         switch (m)
         {
             case RedactAnnot r:
-                dc.DrawRectangle(Brush(r.Color), null, Clip(r.Rect, image).ToRect());
+                var cover = CoverRect(r.Rect, image);
+                if (cover.HasArea) dc.DrawRectangle(Brush(ColorUtil.Opaque(r.Color)), null, new Rect(cover.X, cover.Y, cover.Width, cover.Height));
                 break;
             case MosaicAnnot mo:
-                var rect = Clip(mo.Rect, image);
-                if (rect.IsEmpty) break;
-                var pix = Mosaic(image, rect, mo.Block);
-                dc.DrawImage(pix, new Rect(Math.Floor(rect.X), Math.Floor(rect.Y), pix.PixelWidth, pix.PixelHeight));
+                var area = CoverRect(mo.Rect, image);
+                if (!area.HasArea) break;
+                dc.DrawImage(Mosaic(image, area, mo.Block), new Rect(area.X, area.Y, area.Width, area.Height));
                 break;
         }
+    }
+
+    /// <summary>가리기가 덮는 픽셀. 조금이라도 걸친 픽셀은 통째로 덮어 가장자리에 원본이 비치지 않게 한다.</summary>
+    public static Int32Rect CoverRect(RectD r, BitmapSource image)
+    {
+        var c = Clip(r, image);
+        if (c.W <= 0 || c.H <= 0) return Int32Rect.Empty;
+        int x = (int)Math.Floor(c.X), y = (int)Math.Floor(c.Y);
+        return new Int32Rect(x, y, Math.Min(image.PixelWidth, (int)Math.Ceiling(c.Right)) - x, Math.Min(image.PixelHeight, (int)Math.Ceiling(c.Bottom)) - y);
     }
 
     public static RectD Clip(RectD r, BitmapSource image) => r.Intersect(new RectD(0, 0, image.PixelWidth, image.PixelHeight));
 
     /// <summary>블록 평균 모자이크. 결과 픽셀은 원본과 다르지만 완전한 정보 제거를 보장하지 않는다.</summary>
-    public static BitmapSource Mosaic(BitmapSource image, RectD r, double block)
+    public static BitmapSource Mosaic(BitmapSource image, Int32Rect r, double block)
     {
         var key = (r, block);
         var cache = MosaicCache.GetOrCreateValue(image);
         if (cache.TryGetValue(key, out var cached)) return cached;
-        int x0 = (int)Math.Floor(r.X), y0 = (int)Math.Floor(r.Y);
-        int w = Math.Min(image.PixelWidth - x0, (int)Math.Ceiling(r.W)), h = Math.Min(image.PixelHeight - y0, (int)Math.Ceiling(r.H));
-        w = Math.Max(1, w); h = Math.Max(1, h);
+        int w = r.Width, h = r.Height;
         int stride = w * 4;
         var buf = new byte[stride * h];
         var src = image.Format == PixelFormats.Bgra32 || image.Format == PixelFormats.Pbgra32 || image.Format == PixelFormats.Bgr32
             ? image : new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
-        src.CopyPixels(new Int32Rect(x0, y0, w, h), buf, stride, 0);
+        src.CopyPixels(r, buf, stride, 0);
         int b = Math.Max(2, (int)Math.Round(block));
         for (int by = 0; by < h; by += b)
             for (int bx = 0; bx < w; bx += b)

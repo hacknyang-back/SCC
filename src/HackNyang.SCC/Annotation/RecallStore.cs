@@ -37,8 +37,8 @@ public sealed class RecallStore
     /// <summary>보관 대상이면 기록에 넣는다(이미 있으면 무시). protect 는 정리에서 제외할 장면.</summary>
     public void Offer(Scene s, Scene? protect = null)
     {
-        if (!Enabled) return;
-        if (!s.EverAnnotated && !s.Kept) return;
+        // 자동 기록을 꺼도 사용자가 직접 보관한 장면은 남긴다.
+        if (!s.Kept && !(Enabled && s.EverAnnotated)) return;
         if (!_scenes.Contains(s)) _scenes.Add(s);
         Trim(protect ?? s);
         Changed?.Invoke();
@@ -61,7 +61,7 @@ public sealed class RecallStore
     {
         while (_scenes.Count > 0 && (_scenes.Count > MaxScenes || UniqueBytes() > CacheBytes))
         {
-            var victim = _scenes.FirstOrDefault(s => s != protect);
+            var victim = _scenes.FirstOrDefault(s => s != protect && !s.Kept); // 직접 보관한 장면은 지우지 않는다.
             if (victim == null) break;
             _scenes.Remove(victim);
         }

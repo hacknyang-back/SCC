@@ -150,3 +150,31 @@ public class DamagedInputTests
         Assert.Contains(broken, LectureSession.Open(s.Folder).Doc.Scenes);
     });
 }
+
+public class HandoverTests
+{
+    [Theory]
+    [InlineData(@"""C:\old\HackNyang.SCC.exe""", @"D:\new\HackNyang.SCC.exe", true)]
+    [InlineData(@"""d:\NEW\HackNyang.SCC.exe""", @"D:\new\HackNyang.SCC.exe", false)]
+    [InlineData(@"""C:\old\HackNyang.SCC.exe""", @"C:\Temp\zip1\HackNyang.SCC.exe", false)]
+    public void Auto_start_follows_a_new_version_but_not_a_temporary_copy(string registered, string exe, bool update) =>
+        Assert.Equal(update, AutoStart.NeedsUpdate(registered, exe, @"C:\Temp\"));
+
+    [Theory]
+    [InlineData(@"C:\p\강의", true)]
+    [InlineData(@"C:\p\강의\scenes", true)]
+    [InlineData(@"C:\p\강의2", false)]
+    [InlineData(@"C:\p", false)]
+    public void Export_target_check_compares_whole_folder_names(string target, bool inside) =>
+        Assert.Equal(inside, HackNyang.SCC.UI.SessionWindow.IsInside(target, @"C:\p\강의"));
+
+    [Fact]
+    public void Export_reports_progress_for_each_included_scene() => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var scenes = Enumerable.Range(0, 3).Select(i => new Scene { Image = Img.Solid(8, 8, Colors.White), Excluded = i == 1 }).ToList();
+        var seen = new List<(int, int)>();
+        Exporter.ExportStudent("강의", scenes, Path.Combine(d.Path, "out"), true, false, (n, all) => seen.Add((n, all)));
+        Assert.Equal(new[] { (1, 2), (2, 2) }, seen);
+    });
+}

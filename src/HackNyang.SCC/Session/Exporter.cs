@@ -34,7 +34,7 @@ public static class Exporter
         public string Final { get; set; } = "";
     }
 
-    public static ExportResult ExportStudent(string projectName, IList<Scene> scenes, string targetFolder, bool markdown, bool html)
+    public static ExportResult ExportStudent(string projectName, IList<Scene> scenes, string targetFolder, bool markdown, bool html, Action<int, int>? progress = null)
     {
         if (!markdown && !html) throw new ArgumentException("Markdown 또는 HTML 중 하나를 고르세요.");
         // 항상 새 폴더(기존 폴더 재사용 금지 — 다른 파일이 섞이지 않게).
@@ -44,10 +44,12 @@ public static class Exporter
         var files = new List<string>();
         var student = new List<StudentScene>();
         int n = 0, imageCount = 0;
+        var included = scenes.Where(s => !s.Excluded).ToList();
 
-        foreach (var scene in scenes.Where(s => !s.Excluded))
+        foreach (var scene in included)
         {
             n++;
+            progress?.Invoke(n, included.Count);
             var ss = new StudentScene
             {
                 Title = string.IsNullOrWhiteSpace(scene.Title) ? $"단계 {n}" : scene.Title.Trim(),

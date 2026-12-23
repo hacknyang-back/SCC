@@ -157,7 +157,7 @@ public sealed class SettingsWindow : Window
                     Changed();
                 })),
             Ui.Row("Windows 로그인 시 자동 시작", "기본은 꺼짐. 켜면 현재 사용자 시작 프로그램에만 등록합니다(관리자 권한 불필요).",
-                Ui.Switch(S.General.LaunchAtLogin, v => { S.General.LaunchAtLogin = v; ApplyAutoStart(v); Changed(); })),
+                Ui.Switch(S.General.LaunchAtLogin, v => { S.General.LaunchAtLogin = v; AutoStart.Set(v); Changed(); })),
             Ui.Row("강의 세션 자동 시작", "앱을 켤 때 강의 세션 기록을 바로 시작합니다.",
                 Ui.Switch(S.Session.StartOnLaunch, v => { S.Session.StartOnLaunch = v; Changed(); })),
             Ui.Row("판서가 생기면 세션 장면으로 기록", "세션 중 첫 판서가 생긴 화면을 장면 하나로 만들고 이후 획은 같은 장면에 더합니다.",
@@ -275,7 +275,7 @@ public sealed class SettingsWindow : Window
         warn.SetResourceReference(Border.BorderBrushProperty, "Scc.Warn");
         p.Children.Add(warn);
         p.Children.Add(Ui.Card(Ui.Rows(
-            Ui.Row("불투명 가리기 색", null, ColorChip(S.Mask.RedactColor, h => { S.Mask.RedactColor = h; Changed(); }, null)),
+            Ui.Row("불투명 가리기 색", null, ColorChip(S.Mask.RedactColor, h => { S.Mask.RedactColor = ColorUtil.Opaque(h); Changed(); }, null)),
             Ui.Row("모자이크 칸 크기", null, Ui.Slider(4, 40, S.Mask.MosaicBlockDip, 1, Dip, v => { S.Mask.MosaicBlockDip = v; Changed(); })),
             Ui.Row("스포트라이트·한 줄 강조 어둡기", null, Ui.Slider(0.2, 0.9, S.Focus.ShadeOpacity, 0.01, Pct, v => { S.Focus.ShadeOpacity = v; Changed(); })),
             Ui.Row("한 줄 강조 기본 높이", "클릭만 하면 이 높이로 한 줄을 강조합니다. 드래그하면 직접 높이를 정합니다.", Ui.Slider(12, 120, S.Focus.LineHeightDip, 1, Dip, v => { S.Focus.LineHeightDip = v; Changed(); })),
@@ -509,7 +509,7 @@ public sealed class SettingsWindow : Window
         var copy = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json, SettingsStore.JsonOptions)!;
         foreach (var prop in typeof(AppSettings).GetProperties().Where(p => p.CanWrite)) prop.SetValue(s, prop.GetValue(copy));
         s.General.LaunchAtLogin = next.General.LaunchAtLogin;
-        ApplyAutoStart(s.General.LaunchAtLogin);
+        AutoStart.Set(s.General.LaunchAtLogin);
         ThemeManager.Apply(Application.Current, s.Appearance.Theme);
         DoSave();
         _app.RegisterGlobalHotkeys(showProblems: false);
@@ -540,18 +540,6 @@ public sealed class SettingsWindow : Window
         {
             SccDialog.Show("가져오지 못했습니다", ex.Message, new[] { "확인" });
         }
-    }
-
-    private static void ApplyAutoStart(bool on)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
-            if (key == null) return;
-            if (on && Environment.ProcessPath is { } exe) key.SetValue("HackNyang SCC", $"\"{exe}\"");
-            else key.DeleteValue("HackNyang SCC", throwOnMissingValue: false);
-        }
-        catch (Exception ex) { Log.Error("자동 시작 설정 실패", ex); }
     }
 
     private static void OpenFileLocation(string path)
