@@ -132,8 +132,8 @@ public sealed class LectureSession
                 if (watch.ElapsedMilliseconds > 2000) break; // 끊긴 네트워크 폴더에서 장면마다 기다리지 않는다
             }
         }
+        if (first == null || watch.ElapsedMilliseconds <= 2000) SaveProject();
         if (first != null) throw new IOException($"장면 {Scenes.Count(s => s.Dirty)}개를 저장하지 못했습니다. ({first.Message})", first);
-        SaveProject();
         Log.Info("세션 종료: " + Folder);
     }
 
