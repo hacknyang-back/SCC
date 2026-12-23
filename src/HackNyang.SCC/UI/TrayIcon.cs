@@ -15,7 +15,9 @@ public sealed class TrayIcon : IDisposable
     private readonly uint _taskbarCreated;
     private IntPtr _icon;
     private string _tip;
-    private bool _added;
+    private bool _added, _modern;
+    private int _retries;
+    private System.Windows.Threading.DispatcherTimer? _retry;
 
     public event Action? LeftClick;
     public event Action? RightClick;
@@ -48,9 +50,17 @@ public sealed class TrayIcon : IDisposable
     private void Add()
     {
         var d = Data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
-        _added = Shell_NotifyIcon(NIM_ADD, ref d);
+        _added = Shell_NotifyIcon(NIM_ADD, ref d) || Shell_NotifyIcon(NIM_MODIFY, ref d); // 이미 있으면 고친다
         d.uVersion = 4;
-        Shell_NotifyIcon(NIM_SETVERSION, ref d);
+        _modern = _added && Shell_NotifyIcon(NIM_SETVERSION, ref d);
+        if (_added) { _retry?.Stop(); _retries = 0; return; }
+        // 로그인 직후에는 작업 표시줄이 바빠 등록이 실패할 수 있다. 아이콘 없이 남지 않게 잠시 뒤 다시 한다.
+        if (_retry == null)
+        {
+            _retry = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _retry.Tick += (_, _) => { if (++_retries > 60) _retry.Stop(); else Add(); };
+        }
+        _retry.Start();
     }
 
     public void SetTip(string tip)
@@ -73,12 +83,10 @@ public sealed class TrayIcon : IDisposable
     {
         if (msg == CallbackMsg)
         {
+            // Windows 는 클릭 한 번에 옛 방식(버튼 뗌)과 새 방식(선택·메뉴) 메시지를 모두 보낸다. 한쪽만 받아 두 번 실행하지 않는다.
             uint ev = (uint)(lParam.ToInt64() & 0xFFFF);
-            switch (ev)
-            {
-                case WM_LBUTTONUP: case NIN_SELECT: case NIN_KEYSELECT: LeftClick?.Invoke(); break;
-                case WM_RBUTTONUP: case WM_CONTEXTMENU: RightClick?.Invoke(); break;
-            }
+            if (_modern ? ev is NIN_SELECT or NIN_KEYSELECT : ev == WM_LBUTTONUP) LeftClick?.Invoke();
+            else if (ev == (_modern ? WM_CONTEXTMENU : WM_RBUTTONUP)) RightClick?.Invoke();
             handled = true;
         }
         else if (msg == _taskbarCreated)
@@ -98,6 +106,7 @@ public sealed class TrayIcon : IDisposable
 
     public void Dispose()
     {
+        _retry?.Stop();
         if (_added)
         {
             var d = Data(0);

@@ -71,11 +71,11 @@ public sealed class AppSettings
         Number.Text = Color(Number.Text, d.Number.Text);
         Text.Color = Color(Text.Color, d.Text.Color);
         Text.SizeDip = Clamp(Text.SizeDip, 10, 120);
-        Text.Font = string.IsNullOrWhiteSpace(Text.Font) ? d.Text.Font : Text.Font;
+        Text.Font = FontNames.Clean(Text.Font, d.Text.Font);
         Text.BackColor = Color(Text.BackColor, d.Text.BackColor);
         Outline.Color = Color(Outline.Color, d.Outline.Color);
         Outline.WidthDip = Clamp(Outline.WidthDip, 0.5, 6);
-        Mask.RedactColor = Color(Mask.RedactColor, d.Mask.RedactColor);
+        Mask.RedactColor = ColorUtil.Opaque(Color(Mask.RedactColor, d.Mask.RedactColor));
         Mask.MosaicBlockDip = Clamp(Mask.MosaicBlockDip, 4, 48);
         Focus.ShadeOpacity = Clamp(Focus.ShadeOpacity, 0.1, 0.95);
         Focus.LineHeightDip = Clamp(Focus.LineHeightDip, 8, 400);
@@ -94,6 +94,7 @@ public sealed class AppSettings
             if (!HotkeyActions.DefaultAnnotation.ContainsKey(key)) Hotkeys.Annotation.Remove(key);
         foreach (var key in Hotkeys.Annotation.Keys.ToList())
             if (Hotkeys.Annotation[key] is { } g && !HotkeyGesture.TryParse(g, out _)) Hotkeys.Annotation[key] = HotkeyActions.DefaultAnnotation[key];
+        Hotkeys.Annotation["exit"] ??= HotkeyActions.DefaultAnnotation["exit"]; // 정지 화면을 나갈 키는 늘 있어야 한다
         Hotkeys.Global.Freeze = ValidOrNull(Hotkeys.Global.Freeze);
         Hotkeys.Global.Region = ValidOrNull(Hotkeys.Global.Region);
         Hotkeys.Global.Live = ValidOrNull(Hotkeys.Global.Live);
@@ -390,6 +391,13 @@ public static class ColorUtil
     }
 
     public static System.Windows.Media.Color ToColor(string? s) => ToColor(s, System.Windows.Media.Colors.Red);
+
+    /// <summary>투명도를 뺀 #RRGGBB. 가리기처럼 비치면 안 되는 곳에 쓴다.</summary>
+    public static string Opaque(string? s)
+    {
+        var c = ToColor(s, System.Windows.Media.Colors.Black);
+        return $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+    }
 
     public static string ToHex(System.Windows.Media.Color c) =>
         c.A == 255 ? $"#{c.R:X2}{c.G:X2}{c.B:X2}" : $"#{c.A:X2}{c.R:X2}{c.G:X2}{c.B:X2}";

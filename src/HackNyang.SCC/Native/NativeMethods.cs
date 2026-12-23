@@ -33,6 +33,7 @@ internal static class NativeMethods
     public const uint MONITOR_DEFAULTTONEAREST = 2;
     public const uint MONITORINFOF_PRIMARY = 1;
 
+    [DllImport("user32.dll")] private static extern bool IsHungAppWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT pt);
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
@@ -179,7 +180,8 @@ internal static class NativeMethods
         if (fg == hwnd) return;
         uint fgThread = GetWindowThreadProcessId(fg, out _);
         uint me = GetCurrentThreadId();
-        bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+        // 응답 없는 앱에 입력을 붙이면 우리도 함께 멈춘다. 그때는 붙이지 않고 시도한다.
+        bool attached = fgThread != 0 && fgThread != me && !IsHungAppWindow(fg) && AttachThreadInput(me, fgThread, true);
         try
         {
             BringWindowToTop(hwnd);

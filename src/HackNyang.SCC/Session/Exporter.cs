@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows.Media.Imaging;
 using HackNyang.SCC.Annotation;
 using HackNyang.SCC.Core;
@@ -34,7 +35,7 @@ public static class Exporter
         public string Final { get; set; } = "";
     }
 
-    public static ExportResult ExportStudent(string projectName, IList<Scene> scenes, string targetFolder, bool markdown, bool html)
+    public static ExportResult ExportStudent(string projectName, IList<Scene> scenes, string targetFolder, bool markdown, bool html, Action<int, int>? progress = null)
     {
         if (!markdown && !html) throw new ArgumentException("Markdown 또는 HTML 중 하나를 고르세요.");
         // 항상 새 폴더(기존 폴더 재사용 금지 — 다른 파일이 섞이지 않게).
@@ -44,10 +45,12 @@ public static class Exporter
         var files = new List<string>();
         var student = new List<StudentScene>();
         int n = 0, imageCount = 0;
+        var included = scenes.Where(s => !s.Excluded).ToList();
 
-        foreach (var scene in scenes.Where(s => !s.Excluded))
+        foreach (var scene in included)
         {
             n++;
+            progress?.Invoke(n, included.Count);
             var ss = new StudentScene
             {
                 Title = string.IsNullOrWhiteSpace(scene.Title) ? $"단계 {n}" : scene.Title.Trim(),
@@ -95,6 +98,12 @@ public static class Exporter
         return new ExportResult(folder, student.Count, imageCount, files);
     }
 
+    /// <summary>내보내는 동안 판서를 이어 가도 섞이지 않는 사본. 강사 메모는 옮기지 않는다.</summary>
+    public static Scene Snapshot(Scene s) => new()
+    {
+        Pixels = s.Pixels, State = s.State.Clone(), Title = s.Title, Description = s.Description, Command = s.Command, Excluded = s.Excluded,
+    };
+
     /// <summary>보이는 판서 개수 visible 을 최대 max 단계로 나눈 누적 개수 목록(0 포함, 마지막=visible).</summary>
     public static List<int> FrameSteps(int visible, int max)
     {
@@ -122,22 +131,31 @@ public static class Exporter
     public static string BuildMarkdown(string projectName, IList<StudentScene> scenes)
     {
         var sb = new StringBuilder();
-        sb.Append("# ").AppendLine(OneLine(projectName)).AppendLine();
+        sb.Append("# ").AppendLine(MarkdownText(OneLine(projectName))).AppendLine();
         int i = 0;
         foreach (var s in scenes)
         {
             i++;
-            sb.Append("## ").Append(i).Append(". ").AppendLine(OneLine(s.Title)).AppendLine();
-            if (s.Description.Length > 0) sb.AppendLine(s.Description).AppendLine();
+            sb.Append("## ").Append(i).Append(". ").AppendLine(MarkdownText(OneLine(s.Title))).AppendLine();
+            if (s.Description.Length > 0) sb.AppendLine(MarkdownText(s.Description)).AppendLine();
             if (s.Command.Length > 0)
             {
-                var fence = s.Command.Contains("```") ? "~~~~" : "```";
+                // 명령어 안에 같은 울타리가 있어도 코드 칸이 중간에 끝나지 않게 더 길게 잡는다.
+                int tildes = Regex.Matches(s.Command, "~+").Select(m => m.Length).DefaultIfEmpty(0).Max();
+                var fence = s.Command.Contains("```") ? new string('~', Math.Max(4, tildes + 1)) : "```";
                 sb.AppendLine(fence).AppendLine(s.Command).AppendLine(fence).AppendLine();
             }
-            sb.Append("![").Append(OneLine(s.Title).Replace("]", "\\]")).Append("](").Append(s.Final).AppendLine(")").AppendLine();
+            sb.Append("![").Append(MarkdownText(OneLine(s.Title)).Replace("[", "\\[").Replace("]", "\\]")).Append("](").Append(s.Final).AppendLine(")").AppendLine();
         }
         return sb.ToString();
     }
+
+    /// <summary>
+    /// 입력한 글자가 사라지거나 제목으로 바뀌지 않게 한다: &lt;user&gt;, \\서버\공유, "# apt update", 글 아래의 "---".
+    /// 굵게(**)나 `코드`, 코드 울타리처럼 일부러 쓴 표시는 그대로 둔다.
+    /// </summary>
+    private static string MarkdownText(string s) => Regex.Replace(s, @"(?<=^ {0,3})(?<fence>`{3,}|~{3,})[\s\S]*?\n {0,3}\k<fence>|(?<tick>`+)(?:(?!\n\s*\n)[^`])+\k<tick>|[\\<]|&(?=#?\w+;)|(?<=^ {0,3})(?:#(?=#{0,5}(\s|$))|(?:-+|=+)(?=[ \t]*\r?$))",
+        m => m.Value[0] is '`' or '~' ? m.Value : "\\" + m.Value, RegexOptions.Multiline);
 
     private static string OneLine(string s) => s.Replace("\r", " ").Replace("\n", " ").Trim();
 

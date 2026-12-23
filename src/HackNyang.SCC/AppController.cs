@@ -37,12 +37,17 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     private TrayIcon? _tray;
     private GlobalHotkeyManager? _hotkeys;
     private FreezeWindow? _freeze;
+    private Scene? _editScene; // 세션 관리에서 다시 편집 중인 장면(지금 강의 기록에는 넣지 않는다)
     private LiveOverlay? _live;
     private SettingsWindow? _settingsWindow;
     private SessionWindow? _sessionWindow;
     private Window? _menuHost;
     private bool _busy;
     private readonly Dictionary<string, string> _hotkeyErrors = new();
+    private DispatcherTimer? _saveTimer;
+    private Action? _saveEdit;
+    private bool _saveFailed;
+    private long _retryAt; // 저장에 실패한 뒤 이 시각까지는 다시 쓰지 않는다(Environment.TickCount64)
 
     public AppController(Application app) { _app = app; }
 
@@ -69,6 +74,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         else if (Store.ReadOnlyNewerSchema)
             _tray.Balloon("설정을 읽기 전용으로 열었습니다", "더 새 버전의 SCC 가 만든 설정이라 이 버전에서는 저장하지 않습니다.", warning: true);
 
+        if (Settings.General.LaunchAtLogin) AutoStart.Refresh();
         if (Settings.Session.StartOnLaunch) StartSession();
 
         if (!Settings.General.FirstRunDone) Dispatch(ShowWelcome);
@@ -89,7 +95,9 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         if (_hotkeys == null) return;
         _hotkeyErrors.Clear();
         var g = Settings.Hotkeys.Global;
-        foreach (var (name, value) in new[] { ("freeze", g.Freeze), ("region", g.Region), ("live", g.Live), ("recall", g.Recall) })
+        var wanted = new Dictionary<string, string?> { ["freeze"] = g.Freeze, ["region"] = g.Region, ["live"] = g.Live, ["recall"] = g.Recall };
+        _hotkeys.ReleaseMoved(wanted);
+        foreach (var (name, value) in wanted)
         {
             if (!_hotkeys.TrySet(name, value, out var err) && err != null) _hotkeyErrors[name] = err;
         }
@@ -137,7 +145,8 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         }
     }
 
-    private void Dispatch(Action a) => _app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+    /// <summary>화면 스레드에서 실행하고, 실패하면 기록만 하지 않고 사용자에게 알린다.</summary>
+    public void Dispatch(Action a) => _app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
     {
         try { a(); }
         catch (Exception ex)
@@ -147,16 +156,49 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         }
     }));
 
+    /// <summary>판서 중이던 장면과 강의 세션을 저장한다. 종료와 Windows 로그오프에서 함께 쓴다. 저장하지 못한 것이 있으면 그 이유를 돌려준다.</summary>
+    public string? SaveOpenWork()
+    {
+        _freeze?.Finish();
+        _live?.Stop();
+        string? problem = null;
+        try { Session?.End(); }
+        catch (Exception ex) { Log.Error("종료 저장 실패", ex); problem = ex.Message; }
+        var edits = _sessionWindow?.SaveCurrent(); // 다시 편집한 지난 강의도 잃지 않게
+        problem ??= edits;
+        if (problem == null) Session = null; // 종료를 취소하면 기록을 이어 간다
+        return problem;
+    }
+
+    /// <summary>앱이나 Windows 가 끝나는 중이다. 이때는 창을 닫으면서 다시 묻지 않는다.</summary>
+    public bool ShuttingDown { get; set; }
+
+    /// <summary>강의 화면을 덮는 창이 떠 있다. 이때 확인 창을 띄우면 그 창까지 잠긴다.</summary>
+    public bool OverlayOpen => _busy || _freeze != null || _live != null || _app.Windows.OfType<CompareWindow>().Any();
+
+    public void Notify(string title, string text) => _tray?.Balloon(title, text);
+
     public void Exit()
     {
+        if (_sessionWindow is { Exporting: true })
+        {
+            Notify("학생용 교재를 만드는 중입니다", "다 만든 뒤에 다시 종료해 주세요.");
+            return;
+        }
         try
         {
-            _freeze?.Finish();
-            _live?.Stop();
-            EndSession();
+            while (SaveOpenWork() is { } problem)
+            {
+                int r = SccDialog.Show("강의 세션을 저장하지 못했습니다",
+                    problem + "\n\n저장 폴더(USB, 네트워크, 동기화 폴더)를 확인하고 다시 시도하세요.",
+                    new[] { "다시 시도", "저장하지 않고 종료", "취소" }, 0, warning: true);
+                if (r == 1) break;
+                if (r != 0) return;
+            }
             if (Settings.Recall.ClearOnExit) Recall.Clear();
         }
         catch (Exception ex) { Log.Error("종료 정리 실패", ex); }
+        ShuttingDown = true;
         Dispose();
         _app.Shutdown();
     }
@@ -196,8 +238,9 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         _busy = true;
         try
         {
-            var returnTo = NativeMethods.GetForegroundWindow();
-            if (delayMs > 0) await Task.Delay(delayMs); // 트레이 메뉴가 사라질 시간
+            if (_live != null) { _live.ShowBar(false); delayMs = Math.Max(delayMs, 60); } // 실시간 도구 모음은 정지 화면에 찍히지 않게
+            if (delayMs > 0) await Task.Delay(delayMs); // 트레이 메뉴·도구 모음이 화면에서 사라질 시간
+            var returnTo = ReturnTarget();
             var monitor = Monitors.AtCursor();
             List<WindowEnumerator.WindowItem>? windows = null;
             if (mode == FreezeMode.Window)
@@ -215,10 +258,34 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
                     "\n해당 앱의 자체 캡처 기능을 쓰거나 창을 바꾼 뒤 다시 시도하세요.", new[] { "확인" });
                 return;
             }
-            var scene = Recall.CreateScene(cap);
-            OpenFreeze(scene, monitor, mode, returnTo, windows, perfStart);
+            OpenFreeze(NewScene(cap), monitor, mode, returnTo, windows, perfStart);
         }
-        finally { _busy = false; }
+        catch (Exception ex)
+        {
+            Log.Error("정지 화면을 열지 못함", ex);
+            _tray?.Balloon("정지 화면을 열지 못했습니다", ex.Message, warning: true);
+        }
+        finally
+        {
+            _busy = false;
+            if (_freeze == null) _live?.ShowBar(true);
+        }
+    }
+
+    private Scene NewScene(CaptureResult cap)
+    {
+        var scene = Recall.CreateScene(cap);
+        scene.State.NumberStart = Settings.Number.Start;
+        return scene;
+    }
+
+    private IntPtr ReturnTarget()
+    {
+        if (_live?.KeyboardTarget is { } drawing) return drawing; // 실시간 판서 위에서 멈췄으면 그 판서로 돌아간다
+        var own = new List<IntPtr>();
+        if (_menuHost != null) own.Add(new WindowInteropHelper(_menuHost).Handle);
+        if (_live != null) own.AddRange(_live.Handles());
+        return WindowEnumerator.ReturnTarget(own);
     }
 
     private static bool Intersects(Int32Rect a, Int32Rect b) =>
@@ -234,9 +301,31 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     {
         var w = new FreezeWindow(this, monitor, scene, mode, returnTo, windows);
         _freeze = w;
-        w.Finished += f => { if (_freeze == f) _freeze = null; CompactMemory(); };
+        w.Finished += f =>
+        {
+            if (_freeze == f) _freeze = null;
+            _live?.ShowBar(true);
+            CompactMemory();
+        };
         if (perfStart != 0) w.ContentRendered += (_, _) => Log.Info($"정지 화면 표시 {Stopwatch.GetElapsedTime(perfStart).TotalMilliseconds:0}ms");
-        w.Show();
+        try { w.Show(); }
+        catch
+        {
+            _freeze = null; // 남겨 두면 다음 호출이 모두 막힌다
+            try { w.Close(); } catch { }
+            throw;
+        }
+    }
+
+    /// <summary>세션 관리에서 저장된 장면을 다시 편집한다. 지금 기록 중인 강의나 최근 장면에는 넣지 않는다.</summary>
+    public bool EditScene(Scene scene, Action save, Action finished)
+    {
+        if (!CanStartCapture()) return false;
+        _editScene = scene; _saveEdit = save;
+        try { OpenFreeze(scene, Monitors.AtCursor(), FreezeMode.Annotate, IntPtr.Zero); }
+        catch { _editScene = null; _saveEdit = null; throw; }
+        _freeze!.Finished += _ => { _editScene = null; _saveEdit = null; finished(); };
+        return true;
     }
 
     /// <summary>판서 없이 Recall 의 최근 장면을 연다(새 캡처를 만들지 않는다).</summary>
@@ -251,14 +340,14 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         }
         try { _ = last.Image; }
         catch (Exception ex) { _tray?.Balloon("장면을 열지 못했습니다", ex.Message, warning: true); return; }
-        OpenFreeze(last, Monitors.AtCursor(), FreezeMode.Annotate, NativeMethods.GetForegroundWindow());
+        OpenFreeze(last, Monitors.AtCursor(), FreezeMode.Annotate, ReturnTarget());
     }
 
     public void AnnotateCapture(BitmapSource image, MonitorInfo monitor, IntPtr returnTo, string source)
     {
         var cap = new CaptureResult { Image = image, ScreenRect = new Int32Rect(0, 0, image.PixelWidth, image.PixelHeight), CapturedAt = DateTime.Now, Source = source };
-        var scene = Recall.CreateScene(cap);
-        _app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => OpenFreeze(scene, monitor, FreezeMode.Annotate, returnTo)));
+        var scene = NewScene(cap);
+        Dispatch(() => { if (CanStartCapture()) OpenFreeze(scene, monitor, FreezeMode.Annotate, returnTo); });
     }
 
     private DispatcherTimer? _compactTimer;
@@ -296,28 +385,104 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public void OnSceneChanged(Scene scene)
     {
-        Recall.Offer(scene, scene);
-        if (Session != null && Settings.Session.RecordOnFirstStroke && (scene.HasAnnotations || scene.Kept) && !Session.Contains(scene))
+        if (scene != _editScene)
         {
-            try { Session.Track(scene); }
-            catch (Exception ex) { _freeze?.ShowToast("세션 저장 실패: " + ex.Message, 3); }
+            Recall.Offer(scene, scene);
+            if (Session != null && (scene.Kept || (Settings.Session.RecordOnFirstStroke && scene.HasAnnotations)) && !Session.Contains(scene))
+            {
+                Session.Add(scene);
+                TrySave(() => Session.SaveScene(scene));
+            }
         }
+        SaveSoon();
+    }
+
+    /// <summary>한 화면에 오래 그려도 몇 초 안에 디스크에 남긴다(갑자기 꺼졌을 때 첫 획만 남지 않게).</summary>
+    private void SaveSoon()
+    {
+        if (_saveTimer == null)
+        {
+            _saveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = SaveEvery };
+            _saveTimer.Tick += (_, _) =>
+            {
+                _saveTimer.Stop();
+                if (_freeze is { Dragging: true }) // 긋거나 옮기는 중에 끊기지 않게
+                {
+                    _saveTimer.Interval = TimeSpan.FromMilliseconds(300);
+                    _saveTimer.Start();
+                    return;
+                }
+                _saveTimer.Interval = SaveEvery;
+                _retryAt = 0;
+                var current = _freeze?.CurrentScene;
+                var saves = new List<Action>();
+                if (_editScene is { Dirty: true } && _saveEdit is { } save) saves.Add(save);
+                if (Session is { } session)
+                    foreach (var s in session.Scenes.Where(s => s.Dirty).OrderByDescending(s => s == current)) saves.Add(() => session.SaveScene(s));
+                var watch = Stopwatch.StartNew();
+                if (TrySave(saves.ToArray())) _saveTimer.Interval = Longer(SaveEvery, watch.Elapsed);
+            };
+        }
+        if (!_saveTimer.IsEnabled) _saveTimer.Start();
+    }
+
+    private static readonly TimeSpan SaveEvery = TimeSpan.FromSeconds(3), RetryEvery = TimeSpan.FromSeconds(30);
+
+    /// <summary>느린 네트워크 폴더에서는 덜 자주 쓴다. 저장하는 동안 화면이 멈추기 때문이다.</summary>
+    private static TimeSpan Longer(TimeSpan normal, TimeSpan took) =>
+        TimeSpan.FromSeconds(Math.Clamp(took.TotalSeconds * 20, normal.TotalSeconds, 120));
+
+    /// <summary>
+    /// 저장하고, 실패하면 처음 한 번만 알린다. 저장하지 못한 장면은 남겨 두었다가 잠시 뒤와 강의를 끝낼 때 다시 저장한다.
+    /// 실패한 직후에는 쓰지 않고 넘긴다.
+    /// </summary>
+    private bool TrySave(params Action[] saves)
+    {
+        if (Environment.TickCount64 < _retryAt) return false;
+        var watch = Stopwatch.StartNew();
+        Exception? error = null;
+        foreach (var save in saves)
+        {
+            try { save(); }
+            catch (Exception ex)
+            {
+                Log.Error("강의 세션 저장 실패", ex);
+                error ??= ex;
+                if (watch.ElapsedMilliseconds > 500) break; // 끊긴 네트워크 폴더에서 장면마다 기다리지 않는다
+            }
+        }
+        if (error == null)
+        {
+            if (Session?.Scenes.Any(s => s.Dirty) != true) _saveFailed = false; // 저장하지 못한 장면이 남아 있으면 같은 알림을 되풀이하지 않는다
+            return true;
+        }
+        if (!_saveFailed)
+        {
+            _freeze?.ShowToast("강의 세션에 저장하지 못했습니다: " + error.Message, 4);
+            _tray?.Balloon("강의 세션에 저장하지 못했습니다", error.Message + "\n저장 폴더를 확인해 주세요. 판서는 앱에 남아 있습니다.", warning: true);
+        }
+        _saveFailed = true;
+        var wait = Longer(RetryEvery, watch.Elapsed);
+        _retryAt = Environment.TickCount64 + (long)wait.TotalMilliseconds;
+        SaveSoon();
+        _saveTimer!.Interval = wait; // 켜져 있어도 지금부터 다시 잰다
+        return false;
     }
 
     public void OnSceneLeft(Scene scene)
     {
-        Recall.Offer(scene, scene);
-        if (Session != null && Session.Contains(scene) && scene.Dirty)
-        {
-            try { Session.SaveScene(scene); } catch (Exception ex) { Log.Error("세션 장면 저장 실패", ex); }
-        }
-        if (Settings.Save.AutoSave && scene.HasAnnotations)
+        if (scene != _editScene) Recall.Offer(scene, scene);
+        if (Session != null && Session.Contains(scene) && scene.Dirty) TrySave(() => Session.SaveScene(scene));
+        bool saved = scene.AutoSavedPath != null && File.Exists(scene.AutoSavedPath);
+        if (Settings.Save.AutoSave && scene.HasAnnotations && !(saved && scene.AutoSavedRevision == scene.Revision))
         {
             try
             {
+                int revision = scene.Revision;
                 var bmp = Renderer.Flatten(scene.Image, scene.State);
-                if (scene.AutoSavedPath is { } path && File.Exists(path)) SceneSerializer.SavePng(bmp, path);
-                else if (SaveImage(bmp, false, out _) is { } p) scene.AutoSavedPath = p;
+                if (saved) SceneSerializer.SavePng(bmp, scene.AutoSavedPath!);
+                else scene.AutoSavedPath = SaveImage(bmp, false, out _);
+                if (scene.AutoSavedPath != null) scene.AutoSavedRevision = revision; // 실패하면 다음에 떠날 때 다시 저장한다
             }
             catch (Exception ex) { Log.Error("자동 저장 실패", ex); }
         }
@@ -409,7 +574,8 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         if (_freeze != null) _freeze.Finish();
         _live = new LiveOverlay(this, Monitors.AtCursor());
         _live.Stopped += () => { _live = null; CompactMemory(); };
-        _live.Start();
+        try { _live.Start(); }
+        catch { _live?.Stop(); throw; }
     }
 
     public bool LiveActive => _live != null;
@@ -426,6 +592,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
             Session = LectureSession.Create(ProjectsRoot);
             UpdateTrayTip();
             _tray?.Balloon("강의 세션 기록 시작", $"판서한 장면이 '{Session.Doc.Name}' 프로젝트에 저장됩니다.");
+            _sessionWindow?.SessionChanged();
         }
         catch (Exception ex)
         {
@@ -437,10 +604,34 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     {
         if (Session == null) return;
         var s = Session;
+        bool saved = false;
+        while (!saved)
+        {
+            try { s.End(); saved = true; }
+            catch (Exception ex)
+            {
+                Log.Error("세션 종료 저장 실패", ex);
+                if (OverlayOpen) // 확인 창을 띄우면 판서 화면까지 잠긴다
+                {
+                    _tray?.Balloon("강의 세션을 끝내지 못했습니다", ex.Message + "\n저장 폴더를 확인하고 다시 끝내 주세요. 기록은 계속됩니다.", warning: true);
+                    return;
+                }
+                int r = SccDialog.Show("강의 세션을 저장하지 못했습니다",
+                    ex.Message + "\n\n저장 폴더(USB, 네트워크, 동기화 폴더)를 확인하고 다시 시도하세요.",
+                    new[] { "다시 시도", "저장하지 않고 끝내기", "계속 기록" }, 0, warning: true);
+                if (Session != s) return; // 묻는 동안 다른 곳에서 끝냈다
+                if (r == 1) { foreach (var scene in s.Scenes) scene.Dirty = false; break; }
+                if (r != 0) return;
+            }
+        }
         Session = null;
-        try { s.End(); } catch (Exception ex) { Log.Error("세션 종료 저장 실패", ex); }
+        _saveFailed = false; _retryAt = 0;
+        _saveTimer?.Stop(); _saveTimer = null; // 다음 강의는 처음 주기로 저장한다
         UpdateTrayTip();
-        _tray?.Balloon("강의 세션 종료", $"장면 {s.Scenes.Count}개를 저장했습니다. 트레이 > 강의 세션 관리에서 정리·내보내기 할 수 있습니다.");
+        _tray?.Balloon("강의 세션 종료", saved
+            ? $"장면 {s.Scenes.Count}개를 저장했습니다. 트레이 > 강의 세션 관리에서 정리·내보내기 할 수 있습니다."
+            : "마지막 변경 일부를 저장하지 않고 끝냈습니다.");
+        _sessionWindow?.SessionChanged();
     }
 
     public void OpenSessionManager(string? folder = null)

@@ -83,19 +83,33 @@ public static class Program
         var controller = new AppController(app);
         app.Startup += (_, _) =>
         {
-            controller.Start();
-            if (command != null)
-                app.Dispatcher.BeginInvoke(new Action(() => Commands[command](controller)));
+            try { controller.Start(); }
+            catch (Exception ex)
+            {
+                // 아이콘도 창도 없이 남으면 다시 실행해도 아무 일이 일어나지 않는다. 이유를 알리고 끝낸다.
+                Log.Error("시작 실패", ex);
+                MessageBox.Show($"SCC를 시작하지 못했습니다.\n\n{ex.Message}\n\n기록: {AppInfo.LogFile}", AppInfo.ProductName, MessageBoxButton.OK, MessageBoxImage.Error);
+                app.Shutdown(1);
+                return;
+            }
+            if (command != null) controller.Dispatch(() => Commands[command](controller));
             var t = new Thread(() =>
             {
                 while (true)
                 {
                     int i = WaitHandle.WaitAny(signals);
                     var run = Commands[names[i]];
-                    app.Dispatcher.BeginInvoke(new Action(() => run(controller)));
+                    controller.Dispatch(() => run(controller));
                 }
             }) { IsBackground = true, Name = "SCC.Signal" };
             t.Start();
+        };
+        app.SessionEnding += (_, _) =>
+        {
+            // 강의 세션을 끝내지 않고 Windows 를 꺼도 판서와 종료 시각을 남긴다.
+            controller.ShuttingDown = true;
+            try { controller.SaveOpenWork(); }
+            catch (Exception ex) { Log.Error("로그오프 저장 실패", ex); }
         };
         app.Exit += (_, _) => controller.Dispose();
         int code = app.Run();

@@ -17,7 +17,7 @@ public sealed class CaptureResult
     /// <summary>가상 화면 기준 물리 픽셀 위치.</summary>
     public required Int32Rect ScreenRect { get; init; }
     public required DateTime CapturedAt { get; init; }
-    /// <summary>모든 표본 픽셀이 검다 — 보호된 콘텐츠나 접근 불가 화면 가능성.</summary>
+    /// <summary>모든 픽셀이 검다 — 보호된 콘텐츠나 접근 불가 화면 가능성.</summary>
     public bool LooksBlack { get; init; }
     public string Source { get; init; } = "monitor";
 }
@@ -79,6 +79,9 @@ public static class ScreenCapturer
                 int i = (y * w + x) * 4;
                 if (bgra[i] > 6 || bgra[i + 1] > 6 || bgra[i + 2] > 6) return false;
             }
+        // 표본이 모두 검어도 글자 몇 줄뿐인 검은 콘솔일 수 있다. 그때만 전체를 확인한다.
+        foreach (var px in MemoryMarshal.Cast<byte, uint>(bgra))
+            if ((px & 0x00F8F8F8) != 0) return false;
         return true;
     }
 }
@@ -88,6 +91,38 @@ public static class WindowEnumerator
 {
     public sealed record WindowItem(IntPtr Handle, string Title, Int32Rect Bounds);
 
+    private static string ClassOf(IntPtr hwnd)
+    {
+        var cls = new StringBuilder(64);
+        GetClassName(hwnd, cls, 64);
+        return cls.ToString();
+    }
+
+    private static bool IsTaskbar(IntPtr hwnd) => ClassOf(hwnd) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland";
+
+    private static bool IsCloaked(IntPtr hwnd) => DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
+
+    /// <summary>
+    /// 판서를 끝낸 뒤 포커스를 돌려줄 창. 보통은 지금 앞에 있는 창이다.
+    /// 트레이에서 시작하면 작업 표시줄이나 SCC 메뉴가 앞에 있으므로, 그 아래에 있던 강의 창을 찾는다.
+    /// </summary>
+    public static IntPtr ReturnTarget(IEnumerable<IntPtr> exclude)
+    {
+        var skip = new HashSet<IntPtr>(exclude);
+        var front = GetForegroundWindow();
+        if (front != IntPtr.Zero && !skip.Contains(front) && IsWindowVisible(front) && !IsTaskbar(front)) return front;
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hwnd, _) =>
+        {
+            if (skip.Contains(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsCloaked(hwnd) || IsTaskbar(hwnd)) return true;
+            if ((GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST)) != 0) return true;
+            if (!GetWindowRect(hwnd, out var r) || r.Width < 40 || r.Height < 30) return true;
+            found = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
     public static List<WindowItem> VisibleTopLevel(IEnumerable<IntPtr> exclude)
     {
         var skip = new HashSet<IntPtr>(exclude);
@@ -95,13 +130,10 @@ public static class WindowEnumerator
         EnumWindows((hwnd, _) =>
         {
             if (skip.Contains(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return true;
-            if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0) return true;
+            if (IsCloaked(hwnd)) return true;
             long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
             if ((ex & WS_EX_TOOLWINDOW) != 0 && (ex & WS_EX_TOPMOST) == 0) return true;
-            var cls = new StringBuilder(64);
-            GetClassName(hwnd, cls, 64);
-            var c = cls.ToString();
-            if (c is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return true;
+            if (ClassOf(hwnd) is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return true;
             if (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out RECT r, Marshal.SizeOf<RECT>()) != 0)
                 if (!GetWindowRect(hwnd, out r)) return true;
             if (r.Width < 40 || r.Height < 30) return true;

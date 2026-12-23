@@ -24,7 +24,7 @@ public sealed class RecallStore
     public Scene CreateScene(CaptureResult cap)
     {
         var hash = Scene.HashPixels(cap.Image);
-        var twin = _scenes.FirstOrDefault(s => s.ImageHash == hash && Scene.SamePixels(s.Image, cap.Image));
+        var twin = _scenes.FirstOrDefault(s => s.ImageHash == hash && SameScreen(s, cap));
         return new Scene
         {
             Pixels = twin?.Pixels ?? new SceneImage(cap.Image), ImageHash = hash, CapturedAt = cap.CapturedAt, Source = cap.Source,
@@ -32,13 +32,19 @@ public sealed class RecallStore
         };
     }
 
+    private static bool SameScreen(Scene s, CaptureResult cap)
+    {
+        try { return Scene.SamePixels(s.Image, cap.Image); }
+        catch (Exception ex) { Core.Log.Warn("이전 장면을 비교하지 못함: " + ex.Message); return false; } // 원본 파일이 지워진 장면 때문에 새 캡처가 막히지 않게
+    }
+
     public bool Contains(Scene s) => _scenes.Contains(s);
 
     /// <summary>보관 대상이면 기록에 넣는다(이미 있으면 무시). protect 는 정리에서 제외할 장면.</summary>
     public void Offer(Scene s, Scene? protect = null)
     {
-        if (!Enabled) return;
-        if (!s.EverAnnotated && !s.Kept) return;
+        // 자동 기록을 꺼도 사용자가 직접 보관한 장면은 남긴다.
+        if (!s.Kept && !(Enabled && s.EverAnnotated)) return;
         if (!_scenes.Contains(s)) _scenes.Add(s);
         Trim(protect ?? s);
         Changed?.Invoke();
@@ -61,7 +67,7 @@ public sealed class RecallStore
     {
         while (_scenes.Count > 0 && (_scenes.Count > MaxScenes || UniqueBytes() > CacheBytes))
         {
-            var victim = _scenes.FirstOrDefault(s => s != protect);
+            var victim = _scenes.FirstOrDefault(s => s != protect && !s.Kept); // 직접 보관한 장면은 지우지 않는다.
             if (victim == null) break;
             _scenes.Remove(victim);
         }

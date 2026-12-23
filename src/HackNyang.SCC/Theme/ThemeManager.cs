@@ -64,6 +64,21 @@ public static class ThemeManager
         {
             var hwnd = new WindowInteropHelper(w).Handle;
             Native.NativeMethods.UseDarkTitleBar(hwnd, IsDark);
+            FitToScreen(w, hwnd);
         };
+    }
+
+    /// <summary>빔프로젝터(1024×768)나 배율이 큰 화면에서 제목 표시줄과 아래 단추가 화면 밖으로 나가지 않게 창을 줄인다.</summary>
+    private static void FitToScreen(Window w, IntPtr hwnd)
+    {
+        const double frame = 7; // Windows 창 테두리의 보이지 않는 여백
+        if (Native.Monitors.FromHandle(Native.NativeMethods.MonitorFromWindow(hwnd, Native.NativeMethods.MONITOR_DEFAULTTONEAREST)) is not { } m) return;
+        double s = VisualTreeHelper.GetDpi(w).PixelsPerDip;
+        double maxW = m.WorkArea.Width / s + frame * 2, maxH = m.WorkArea.Height / s + frame;
+        bool wide = w.Width > maxW, tall = w.Height > maxH;
+        if (!wide && !tall) return;
+        w.MinWidth = Math.Min(w.MinWidth, maxW); w.MinHeight = Math.Min(w.MinHeight, maxH);
+        if (wide) { w.Width = maxW; w.Left = m.WorkArea.X / s - frame; }
+        if (tall) { w.Height = maxH; w.Top = m.WorkArea.Y / s; }
     }
 }

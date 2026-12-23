@@ -9,11 +9,11 @@
 - 광고, 회원가입, 업로드, 사용 통계, AI, 서버 연결이 없습니다. 모든 파일은 이 PC에만 저장됩니다.
 - 키보드 후킹을 쓰지 않습니다. 전역 단축키는 Windows `RegisterHotKey`만 씁니다.
 
-**[최신 버전 내려받기](https://github.com/hacknyang-back/SCC/releases/latest)** · [0.1.0-preview.002에서 달라진 점과 시험 내용](docs/releases/0.1.0-preview.002.md) · [전체 변경 내역](CHANGELOG.md)
+**[최신 버전 내려받기](https://github.com/hacknyang-back/SCC/releases/latest)** · [0.1.0에서 달라진 점과 시험 내용](docs/releases/0.1.0.md) · [아직 확인하지 못한 것](docs/TO_VERIFY.md) · [전체 변경 내역](CHANGELOG.md)
 
 ## 화면 둘러보기
 
-강의 방식에 맞게 바꿀 수 있는 설정 화면입니다. 바꾼 값은 바로 적용됩니다.
+강의 방식에 맞게 바꿀 수 있는 설정 화면입니다. 바꾼 값은 바로 적용됩니다. (그림은 0.1.0-preview.002에서 찍었고, 이 화면들의 구성은 0.1.0에서도 같습니다.)
 
 ### 펜·지우개·도형
 
@@ -105,7 +105,7 @@ HackNyang.SCC.exe --freeze | --region | --window | --virtual | --recall | --live
 | 강의 세션 프로젝트 | `문서\HackNyang SCC\Projects` |
 | 로그 | `%LOCALAPPDATA%\HackNyang\SCC\logs\scc.log` |
 
-최근 장면(Recall)은 메모리에만 둡니다. 보고 있지 않은 장면은 화질 손실 없이 압축해 둡니다. 기본 12장, 128MB 상한이며 종료하면 지웁니다.
+최근 장면(Recall)은 메모리에만 둡니다. 보고 있지 않은 장면은 화질 손실 없이 압축해 둡니다. 기본 12장, 128MB 상한이며 종료하면 지웁니다. **보관(Ctrl+K)한 장면은 상한을 넘어도 지우지 않으므로**, 다 쓴 장면은 보관을 풀거나 설정 → 기록·저장에서 비우세요.
 
 ## 강의 세션과 학생용 내보내기
 
@@ -128,7 +128,7 @@ HackNyang.SCC.exe --freeze | --region | --window | --virtual | --recall | --live
 각 ZIP과 EXE의 SHA-256은 같은 폴더의 `SHA256SUMS.txt`에 있습니다.
 
 ```powershell
-Get-FileHash .\HackNyang.SCC-0.1.0-preview.002-win-x64.zip -Algorithm SHA256
+Get-FileHash .\HackNyang.SCC-0.1.0-win-x64.zip -Algorithm SHA256
 ```
 
 ## 빌드
@@ -141,3 +141,6 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 자동 테스트를 돌린 뒤 `artifacts\<버전>\`에 ZIP, EXE, `SHA256SUMS.txt`를 만듭니다. 버전은 `Directory.Build.props`의 `SccVersion`이고, 같은 버전 폴더가 있으면 멈춥니다.
 개발 중 실행은 `dotnet run --project src\HackNyang.SCC`, 테스트만은 `dotnet test SCC.slnx`입니다.
+
+`dotnet test tests\HackNyang.SCC.GuiTests`는 앱을 실제로 띄워 마우스와 키보드를 움직이는 시험입니다. 도는 동안 PC를 만지지 마세요. 설정은 시험용 폴더를 따로 씁니다.
+`v<버전>` 태그를 올리면 GitHub Actions가 시험, 빌드, 배포 ZIP 실행 시험을 모두 통과한 경우에만 릴리스를 만들고, 공개된 파일을 다시 받아 실행해 봅니다.

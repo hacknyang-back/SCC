@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -28,6 +29,12 @@ public sealed class SessionWindow : Window
     private readonly ContentControl _detail = new();
     private LectureSession? _project;
     private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center };
+    private readonly ContentControl _sessionButton = new() { Margin = new Thickness(0, 14, 0, 0), Focusable = false };
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Scene, Tuple<int, BitmapSource>> _thumbs = new();
+    private readonly Dictionary<Scene, TextBlock> _titles = new();
+    private string _shown = "";
+    private bool _exporting;
+    private bool _reselecting;
 
     public SessionWindow(AppController app, string? folder)
     {
@@ -53,12 +60,7 @@ public sealed class SessionWindow : Window
         bt.Children.Add(Ui.Sub("개인 편집 프로젝트"));
         brand.Children.Add(bt);
         lh.Children.Add(brand);
-        var sessionBtn = _app.SessionActive
-            ? Ui.Button("세션 기록 종료", () => { _app.EndSession(); Reload(); }, icon: "session")
-            : Ui.Button("세션 기록 시작", () => { _app.StartSession(); Reload(); }, primary: true, icon: "session");
-        sessionBtn.Margin = new Thickness(0, 14, 0, 0);
-        sessionBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
-        lh.Children.Add(sessionBtn);
+        lh.Children.Add(_sessionButton);
         DockPanel.SetDock(lh, Dock.Top);
         left.Children.Add(lh);
         var openFolder = Ui.Button("프로젝트 폴더 열기", () => OpenInExplorer(_app.ProjectsRoot), icon: "folder");
@@ -69,7 +71,7 @@ public sealed class SessionWindow : Window
         _projects.Margin = new Thickness(10, 0, 10, 0);
         _projects.ItemContainerStyle = Ui.St("Scc.ListItem");
         ScrollViewer.SetHorizontalScrollBarVisibility(_projects, ScrollBarVisibility.Disabled);
-        _projects.SelectionChanged += (_, _) => { if (_projects.SelectedItem is ListBoxItem { Tag: string f }) LoadProject(f); };
+        _projects.SelectionChanged += (_, _) => { if (!_reselecting && _projects.SelectedItem is ListBoxItem { Tag: string f }) LoadProject(f); };
         left.Children.Add(_projects);
         root.Children.Add(left);
 
@@ -95,7 +97,7 @@ public sealed class SessionWindow : Window
 
         // 상세
         var right = new DockPanel { Margin = new Thickness(8, 18, 22, 14) };
-        var exportBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
+        var exportBar = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
         exportBar.Children.Add(Ui.Button("학생용 내보내기 (Markdown + HTML)", () => Export(true, true), primary: true, icon: "export"));
         exportBar.Children.Add(Ui.Button("Markdown만", () => Export(true, false)));
         exportBar.Children.Add(Ui.Button("HTML만", () => Export(false, true)));
@@ -109,11 +111,28 @@ public sealed class SessionWindow : Window
         Content = root;
         Reload(folder);
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
-        Closing += (_, _) => SaveCurrent();
+        Closing += (_, e) =>
+        {
+            if (_exporting) e.Cancel = true;
+            else if (!SaveOrAsk("닫기")) e.Cancel = true;
+        };
+        Activated += (_, _) => { if (!_exporting && _project != null && Stamp() != _shown) RefreshScenes(Selected ?? _project.Scenes.FirstOrDefault()); };
     }
+
+    /// <summary>강의 세션이 시작·종료되었다(이 창의 버튼이나 트레이 메뉴).</summary>
+    public void SessionChanged() => Reload(_app.Session?.Folder ?? _project?.Folder);
+
+    /// <summary>목록에 그린 내용이 지금 장면과 같은지 보는 값.</summary>
+    private string Stamp() => _project == null ? "" : string.Join(",", _project.Scenes.Select(s => $"{s.Id}:{s.Revision}"));
 
     private void Reload(string? select = null)
     {
+        var toggle = _app.SessionActive
+            ? Ui.Button("세션 기록 종료", _app.EndSession, icon: "session")
+            : Ui.Button("세션 기록 시작", _app.StartSession, primary: true, icon: "session");
+        toggle.Margin = new Thickness(0);
+        toggle.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _sessionButton.Content = toggle;
         _projects.Items.Clear();
         var active = _app.Session?.Folder;
         var folders = LectureSession.ListProjects(_app.ProjectsRoot);
@@ -138,13 +157,21 @@ public sealed class SessionWindow : Window
 
     private void LoadProject(string folder)
     {
-        SaveCurrent();
+        if (!SaveOrAsk("열기"))
+        {
+            _reselecting = true;
+            _projects.SelectedItem = _projects.Items.Cast<ListBoxItem>().FirstOrDefault(i => (string)i.Tag == _project?.Folder);
+            _reselecting = false;
+            return;
+        }
         try
         {
             _project = _app.Session != null && _app.Session.Folder == folder ? _app.Session : LectureSession.Open(folder);
         }
         catch (Exception ex)
         {
+            _project = null; // 이전 강의가 남아 있으면 그것이 내보내진다
+            RefreshScenes();
             _detail.Content = Empty("프로젝트를 열지 못했습니다", ex.Message);
             return;
         }
@@ -156,6 +183,8 @@ public sealed class SessionWindow : Window
     private void RefreshScenes(Scene? select = null)
     {
         _scenes.Items.Clear();
+        _titles.Clear();
+        _shown = Stamp();
         if (_project == null) return;
         int i = 0;
         foreach (var s in _project.Scenes)
@@ -167,7 +196,7 @@ public sealed class SessionWindow : Window
             var thumb = new Border { CornerRadius = new CornerRadius(6), ClipToBounds = true, Height = 62, Child = new Image { Source = Thumbnail(s, 200), Stretch = Stretch.UniformToFill } };
             g.Children.Add(thumb);
             var sp = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            sp.Children.Add(new TextBlock { Text = $"{i}. {(string.IsNullOrWhiteSpace(s.Title) ? "제목 없음" : s.Title)}", FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap });
+            sp.Children.Add(_titles[s] = new TextBlock { Text = TitleLine(i, s), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap });
             sp.Children.Add(Ui.Sub($"{s.CapturedAt:HH:mm:ss} · 판서 {s.State.Objects.Count}{(s.HasMasks ? " · 가리기" : "")}"));
             if (s.Excluded) sp.Children.Add(new TextBlock { Text = "내보내기 제외", FontSize = 12, Foreground = Ui.Res("Scc.Warn") });
             Grid.SetColumn(sp, 1);
@@ -178,9 +207,18 @@ public sealed class SessionWindow : Window
         if (select != null) _scenes.SelectedItem = _scenes.Items.Cast<ListBoxItem>().FirstOrDefault(x => x.Tag == select);
     }
 
-    private static BitmapSource? Thumbnail(Scene s, int width)
+    private static string TitleLine(int number, Scene s) => $"{number}. {(string.IsNullOrWhiteSpace(s.Title) ? "제목 없음" : s.Title)}";
+
+    /// <summary>장면이 바뀌지 않았으면 만들어 둔 그림을 쓴다. 장면이 많은 강의에서 순서를 바꿀 때마다 원본을 모두 다시 읽지 않는다.</summary>
+    private BitmapSource? Thumbnail(Scene s, int width)
     {
-        try { return MakeThumbnail(s, width); }
+        if (_thumbs.TryGetValue(s, out var made) && made.Item1 == s.Revision) return made.Item2;
+        try
+        {
+            var bmp = MakeThumbnail(s, width);
+            _thumbs.AddOrUpdate(s, Tuple.Create(s.Revision, bmp));
+            return bmp;
+        }
         catch (Exception ex) { Log.Error("장면 미리보기 실패", ex); return null; } // 원본 파일이 없는 장면 하나 때문에 목록이 멈추지 않게
     }
 
@@ -207,9 +245,9 @@ public sealed class SessionWindow : Window
         frame.SetResourceReference(Border.BackgroundProperty, "Scc.Canvas");
         sp.Children.Add(frame);
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+        var actions = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
         actions.Children.Add(Ui.Button("판서 다시 편집", () => EditScene(s), icon: "pen"));
-        actions.Children.Add(Ui.Button("판서 포함 복사", () => { _app.CopyImage(Renderer.Flatten(s.Image, s.State), out _); _status.Text = "복사했습니다."; }, icon: "copy"));
+        actions.Children.Add(Ui.Button("판서 포함 복사", () => _status.Text = _app.CopyImage(Renderer.Flatten(s.Image, s.State), out var err) ? "복사했습니다." : "복사 실패: " + err, icon: "copy"));
         sp.Children.Add(actions);
 
         TextBox Field(string label, string? hint, string value, Action<string> set, bool multi = false, bool mono = false)
@@ -228,7 +266,11 @@ public sealed class SessionWindow : Window
             sp.Children.Add(tb);
             return tb;
         }
-        Field("제목", null, s.Title, v => s.Title = v);
+        Field("제목", null, s.Title, v =>
+        {
+            s.Title = v;
+            if (_project != null && _titles.TryGetValue(s, out var line)) line.Text = TitleLine(_project.Scenes.IndexOf(s) + 1, s);
+        });
         Field("설명", "학생용 교재에 표시됩니다.", s.Description, v => s.Description = v, multi: true);
         Field("명령어", "직접 입력하거나 붙여넣은 텍스트만 사용합니다(이미지에서 추측하지 않음). 교재에서 복사 버튼이 생깁니다.", s.Command, v => s.Command = v, multi: true, mono: true);
         Field("강사용 메모", "학생용 출력에는 절대 들어가지 않습니다.", s.Notes, v => s.Notes = v, multi: true);
@@ -244,17 +286,35 @@ public sealed class SessionWindow : Window
         _detail.Content = sp;
     }
 
-    private void SaveScene(Scene s)
+    private string? SaveScene(Scene s)
     {
-        if (_project == null || !s.Dirty) return;
-        try { _project.SaveScene(s); _status.Text = "저장됨"; }
-        catch (Exception ex) { _status.Text = "저장 실패: " + ex.Message; }
+        if (_project == null || !s.Dirty) return null;
+        try { _project.SaveScene(s); _status.Text = "저장됨"; return null; }
+        catch (Exception ex) { _status.Text = "저장 실패: " + ex.Message; return ex.Message; }
     }
 
-    private void SaveCurrent()
+    /// <summary>고친 장면을 저장한다. 저장하지 못한 것이 있으면 그 이유를 돌려준다.</summary>
+    public string? SaveCurrent()
     {
-        if (_project == null) return;
-        foreach (var s in _project.Scenes.Where(x => x.Dirty)) SaveScene(s);
+        string? problem = null;
+        foreach (var s in _project?.Scenes.Where(x => x.Dirty).ToList() ?? new List<Scene>()) problem = SaveScene(s) ?? problem;
+        return problem;
+    }
+
+    /// <summary>저장하고, 저장하지 못하면 어떻게 할지 묻는다. 이 강의를 떠나도 되면 true.</summary>
+    private bool SaveOrAsk(string next)
+    {
+        while (SaveCurrent() is { } problem)
+        {
+            if (_app.ShuttingDown || _project == _app.Session) return true; // 끝나는 중에는 묻지 않는다. 기록 중인 강의는 앱이 들고 있다가 다시 저장한다
+            if (_app.OverlayOpen) { _app.Notify("강의를 저장하지 못했습니다", problem); return false; }
+            int r = SccDialog.Show("강의를 저장하지 못했습니다",
+                problem + "\n\n저장 폴더(USB, 네트워크, 동기화 폴더)를 확인하고 다시 시도하세요.",
+                new[] { "다시 시도", "저장하지 않고 " + next, "취소" }, 0, warning: true);
+            if (r == 1) { foreach (var s in _project!.Scenes) s.Dirty = false; return true; }
+            if (r != 0) return false;
+        }
+        return true;
     }
 
     private void Move(int dir)
@@ -271,20 +331,29 @@ public sealed class SessionWindow : Window
 
     private void EditScene(Scene s)
     {
-        var monitor = Monitors.AtCursor();
-        var w = new FreezeWindow(_app, monitor, s, FreezeMode.Annotate, IntPtr.Zero);
-        w.Finished += _ =>
+        var project = _project;
+        try
         {
-            s.Dirty = true;
-            SaveScene(s);
-            RefreshScenes(s);
-            ShowDetail();
-            Activate();
-        };
-        w.Show();
+            // 편집하는 동안 다른 강의를 골랐더라도 원래 강의에 저장한다.
+            _app.EditScene(s, () => project?.SaveScene(s), () =>
+            {
+                try { if (s.Dirty) project?.SaveScene(s); }
+                catch (Exception ex) { _status.Text = "저장 실패: " + ex.Message; }
+                if (_project == project) { RefreshScenes(s); ShowDetail(); }
+                else if (project != null && _project?.Folder == project.Folder) LoadProject(project.Folder); // 그사이 다시 읽은 옛 내용을 새것으로
+                Activate();
+            });
+        }
+        catch (Exception ex) { _status.Text = "장면을 열지 못했습니다: " + ex.Message; }
     }
 
-    private void Export(bool md, bool html)
+    internal static bool IsInside(string path, string folder)
+    {
+        static string Full(string p) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(p)) + Path.DirectorySeparatorChar;
+        return Full(path).StartsWith(Full(folder), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async void Export(bool md, bool html)
     {
         if (_project == null) return;
         SaveCurrent();
@@ -299,7 +368,7 @@ public sealed class SessionWindow : Window
         dlg.InitialDirectory = AppInfo.DefaultExportsFolder;
         if (dlg.ShowDialog(this) != true) return;
         // 원본 프로젝트 폴더 안에는 만들지 않는다.
-        if (Path.GetFullPath(dlg.FolderName).StartsWith(Path.GetFullPath(_project.Folder), StringComparison.OrdinalIgnoreCase))
+        if (IsInside(dlg.FolderName, _project.Folder))
         {
             _status.Text = "프로젝트 폴더 밖의 위치를 고르세요.";
             return;
@@ -307,8 +376,28 @@ public sealed class SessionWindow : Window
         try
         {
             var name = FileNaming.Sanitize($"{_project.Doc.Name}_학생용_{DateTime.Now:yyyyMMdd_HHmm}");
-            var result = Exporter.ExportStudent(_project.Doc.Name, scenes, Path.Combine(dlg.FolderName, name), md, html);
-            _status.Text = $"내보냄: 장면 {result.Scenes}, 이미지 {result.Images}";
+            var result = await RunExport(_project.Doc.Name, scenes, Path.Combine(dlg.FolderName, name), md, html);
+            ShowExported(result, html);
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "내보내기 실패: " + ex.Message;
+            Log.Error("내보내기 실패", ex);
+        }
+    }
+
+    private void ShowExported(Exporter.ExportResult result, bool html)
+    {
+        _status.Text = $"내보냄: 장면 {result.Scenes}, 이미지 {result.Images}";
+        if (_app.OverlayOpen || !IsActive)
+        {
+            // 확인 창은 앱의 다른 창을 모두 잠근다. 판서 중에 띄우면 정지 화면을 닫을 수 없게 된다. 슬라이드 위로 띄우지도 않는다.
+            _app.Notify("학생용 교재를 만들었습니다", result.Folder);
+            _status.Text += "\n" + result.Folder;
+            return;
+        }
+        try
+        {
             int r = SccDialog.Show("학생용 교재를 만들었습니다",
                 $"{result.Folder}\n\n장면 {result.Scenes}개 · 이미지 {result.Images}장\n강사 메모·가리기 전 원본·편집용 데이터는 넣지 않았습니다.",
                 html ? new[] { "폴더 열기", "HTML 열기", "닫기" } : new[] { "폴더 열기", "닫기" });
@@ -317,9 +406,34 @@ public sealed class SessionWindow : Window
         }
         catch (Exception ex)
         {
-            _status.Text = "내보내기 실패: " + ex.Message;
-            Log.Error("내보내기 실패", ex);
+            Log.Error("만든 교재를 열지 못함", ex);
         }
+    }
+
+    /// <summary>학생용 교재를 만드는 중이다(이 창을 닫거나 앱을 끝낼 수 없다).</summary>
+    public bool Exporting => _exporting;
+
+    /// <summary>작업 스레드에서 만든다. 그동안 이 창만 잠기고, 강의 화면의 판서와 단축키는 그대로 쓸 수 있다.</summary>
+    private async Task<Exporter.ExportResult> RunExport(string name, List<Scene> scenes, string target, bool md, bool html)
+    {
+        var root = (UIElement)Content;
+        _exporting = true; root.IsEnabled = false; Cursor = Cursors.Wait;
+        try
+        {
+            var copies = scenes.Select(Exporter.Snapshot).ToList();
+            var done = new TaskCompletionSource<Exporter.ExportResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            PixelTools.RunInBackground(() =>
+            {
+                try
+                {
+                    done.SetResult(Exporter.ExportStudent(name, copies, target, md, html,
+                        (n, all) => Dispatcher.BeginInvoke(() => _status.Text = $"내보내는 중 {n}/{all}")));
+                }
+                catch (Exception ex) { done.SetException(ex); }
+            });
+            return await done.Task;
+        }
+        finally { Cursor = null; root.IsEnabled = true; _exporting = false; }
     }
 
     private static UIElement Empty(string title, string text)

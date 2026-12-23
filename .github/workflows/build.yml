@@ -1,0 +1,44 @@
+name: build
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: 자동 테스트
+        run: dotnet test SCC.slnx -c Release -nologo --logger "console;verbosity=normal"
+      - name: 실제 입력 시험
+        if: always()
+        env:
+          SCC_SHOTS: ${{ github.workspace }}\shots
+        run: |
+          New-Item -ItemType Directory -Force $env:SCC_SHOTS | Out-Null
+          dotnet test tests/HackNyang.SCC.GuiTests -c Release -nologo --logger "console;verbosity=normal"
+      - name: 배포 ZIP 만들어 실행 시험
+        if: always()
+        shell: pwsh
+        run: |
+          ./build.ps1 -SkipTests
+          $dir = (Get-ChildItem artifacts -Directory)[0].FullName
+          ./tests/smoke.ps1 -Zip (Get-ChildItem $dir -Filter *.zip).FullName -Sums "$dir/SHA256SUMS.txt"
+      - name: 화면 그림 보관
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shots
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 7

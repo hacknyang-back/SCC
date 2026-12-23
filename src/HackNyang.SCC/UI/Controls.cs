@@ -48,18 +48,27 @@ public sealed class HotkeyBox : Border
         e.Handled = true;
         var key = HotkeyGesture.RealKey(e);
         var mods = Keyboard.Modifiers;
-        if (key == Key.Escape && mods == ModifierKeys.None && _value != "Escape") { Keyboard.ClearFocus(); MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)); return; }
+        if (key == Key.Escape && mods == ModifierKeys.None && _value != "Escape") { Leave(); return; }
         if (mods == ModifierKeys.None && key == Key.Back)
         {
             if (!_allowClear) return;
             if (GestureChosen?.Invoke(null) != false) _value = null;
-            MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+            Leave();
             return;
         }
         if (!HotkeyGesture.TryFromKeyEvent(key, mods, out var g)) { _text.Text = (mods != ModifierKeys.None ? mods.ToString().Replace(", ", "+").Replace("Control", "Ctrl") + "+" : "") + "…"; return; }
         var text = g.ToString();
         if (GestureChosen?.Invoke(text) != false) _value = text;
-        MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+        Leave();
+    }
+
+    /// <summary>입력을 마친다. 다음 칸으로 옮기면 그 칸이 바로 키를 기다려 다음에 누른 키를 가로챈다.</summary>
+    private void Leave()
+    {
+        // 창은 마지막에 초점이 있던 칸을 기억했다가 초점을 되돌려 준다. 그 기억부터 지운다.
+        FocusManager.SetFocusedElement(FocusManager.GetFocusScope(this), null);
+        if (Window.GetWindow(this) is { } w) Keyboard.Focus(w);
+        else Keyboard.ClearFocus();
     }
 }
 

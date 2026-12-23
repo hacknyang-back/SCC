@@ -15,6 +15,7 @@ using HackNyang.SCC.Capture;
 using HackNyang.SCC.Core;
 using HackNyang.SCC.Native;
 using HackNyang.SCC.Theme;
+using Microsoft.Win32;
 
 namespace HackNyang.SCC.Overlay;
 
@@ -29,6 +30,7 @@ public sealed class FreezeWindow : Window
 {
     private readonly IAppHost _host;
     private readonly MonitorInfo _monitor;
+    private readonly Scene _opened; // 이 창을 열 때의 장면
     private readonly IntPtr _returnTo;
     private FreezeMode _mode;
     private Scene _scene;
@@ -63,6 +65,7 @@ public sealed class FreezeWindow : Window
     private Pt _dragStartImg;
     private Point _dragStartScreen;
     private bool _dragging;
+    public bool Dragging => _dragging;
     private bool _panning;
     private Point _panStart;
     private ViewTransform _panStartView;
@@ -89,7 +92,7 @@ public sealed class FreezeWindow : Window
     public FreezeWindow(IAppHost host, MonitorInfo monitor, Scene scene, FreezeMode mode, IntPtr returnTo,
         List<WindowEnumerator.WindowItem>? windows = null)
     {
-        _host = host; _monitor = monitor; _scene = scene; _mode = mode; _returnTo = returnTo;
+        _host = host; _monitor = monitor; _scene = _opened = scene; _mode = mode; _returnTo = returnTo;
         _windows = windows ?? new List<WindowEnumerator.WindowItem>();
         _color = S.Pen.Color;
 
@@ -129,6 +132,13 @@ public sealed class FreezeWindow : Window
         _overlay.MouseDown += OnMouseDown;
         _overlay.MouseMove += OnMouseMove;
         _overlay.MouseUp += OnMouseUp;
+        // 알림·Win 키처럼 다른 창이 마우스를 가져가면 버튼을 뗀 것을 알 수 없다. 그때까지 그린 것을 확정한다.
+        _overlay.LostMouseCapture += (_, _) =>
+        {
+            if (_closing) return;
+            if (_panning) { _panning = false; UpdateCursor(); }
+            if (_dragging) EndDrag();
+        };
         _overlay.MouseWheel += OnWheel;
         _overlay.MouseLeave += (_, _) =>
         {
@@ -152,7 +162,14 @@ public sealed class FreezeWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         NativeMethods.AddExStyle(hwnd, NativeMethods.WS_EX_TOOLWINDOW);
         PlaceOnMonitor();
+        SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
     }
+
+    /// <summary>빔프로젝터가 빠지거나 해상도가 바뀌면 보이지 않는 정지 화면이 단축키를 막지 않게 끝낸다. 판서는 최근 장면에 남는다.</summary>
+    private void OnDisplayChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() =>
+    {
+        if (!_closing && !Monitors.Exists(_monitor.Bounds)) Finish();
+    });
 
     private void PlaceOnMonitor()
     {
@@ -285,7 +302,7 @@ public sealed class FreezeWindow : Window
         switch (a)
         {
             case RedactAnnot r:
-                dc.DrawRectangle(Renderer.Brush(r.Color), new Pen(Brushes.White, 1 / _view.Scale), r.Rect.ToRect());
+                dc.DrawRectangle(Renderer.Brush(ColorUtil.Opaque(r.Color)), new Pen(Brushes.White, 1 / _view.Scale), r.Rect.ToRect());
                 break;
             case MosaicAnnot m:
                 Renderer.DrawMask(dc, _scene.Image, m);
@@ -523,6 +540,7 @@ public sealed class FreezeWindow : Window
         }
         if (_mode == FreezeMode.Window)
         {
+            _hoverWindow = WindowAt(img); // 앞서 고른 창이 아니라 지금 누른 창
             if (_hoverWindow != null) { _regionSel = WindowRectInImage(_hoverWindow); ShowRegionBar(); }
             e.Handled = true; return;
         }
@@ -600,9 +618,7 @@ public sealed class FreezeWindow : Window
 
         if (_mode == FreezeMode.Window && !_dragging && _regionBar == null)
         {
-            var screenPhys = new Point(_monitor.Bounds.X + img.X * ImageToPhys(), _monitor.Bounds.Y + img.Y * ImageToPhys());
-            _hoverWindow = _windows.FirstOrDefault(wi => wi.Bounds.X <= screenPhys.X && screenPhys.X < wi.Bounds.X + wi.Bounds.Width
-                                                       && wi.Bounds.Y <= screenPhys.Y && screenPhys.Y < wi.Bounds.Y + wi.Bounds.Height);
+            _hoverWindow = WindowAt(img);
             _overlay.InvalidateVisual();
             return;
         }
@@ -677,16 +693,23 @@ public sealed class FreezeWindow : Window
             _panning = false; _overlay.ReleaseMouseCapture(); UpdateCursor(); e.Handled = true; return;
         }
         if (e.ChangedButton != MouseButton.Left || !_dragging) return;
+        EndDrag();
+        e.Handled = true;
+    }
+
+    /// <summary>끌기를 마치고 결과를 확정한다.</summary>
+    private void EndDrag()
+    {
         _dragging = false;
         _overlay.ReleaseMouseCapture();
-        var img = _view.ToImage(e.GetPosition(_overlay));
+        FinishMove();
         double minDrag = 4 / _view.Scale;
 
         if (_mode == FreezeMode.Region)
         {
             if (_regionSel is { } r && r.W > minDrag && r.H > minDrag) ShowRegionBar();
             else _regionSel = null;
-            _overlay.InvalidateVisual(); e.Handled = true; return;
+            _overlay.InvalidateVisual(); return;
         }
 
         var p = _preview;
@@ -724,13 +747,22 @@ public sealed class FreezeWindow : Window
         }
         RefreshEraseTargets();
         _overlay.InvalidateVisual();
-        e.Handled = true;
+    }
+
+    /// <summary>옮기는 동안 자동 저장이 돌면 중간 위치가 저장된다. 놓은 자리를 다시 저장하게 한다.</summary>
+    private void FinishMove()
+    {
+        if (!_moveRecorded) return;
+        _moveRecorded = false;
+        _scene.Dirty = true;
+        AfterChange();
     }
 
     private void CancelDrag()
     {
         _dragging = false; _preview = null; _regionSel = null;
         _overlay.ReleaseMouseCapture();
+        FinishMove();
         _overlay.InvalidateVisual();
     }
 
@@ -761,7 +793,11 @@ public sealed class FreezeWindow : Window
 
     private Pt ClampImg(Pt p) => new(Math.Clamp(p.X, 0, _scene.PixelWidth), Math.Clamp(p.Y, 0, _scene.PixelHeight));
 
-    private double ImageToPhys() => _scene.Source == "monitor" ? 1.0 : 1.0;
+    private WindowEnumerator.WindowItem? WindowAt(Pt img)
+    {
+        double x = _monitor.Bounds.X + img.X, y = _monitor.Bounds.Y + img.Y; // 캡처 픽셀 = 화면 물리 픽셀
+        return _windows.FirstOrDefault(w => w.Bounds.X <= x && x < w.Bounds.X + w.Bounds.Width && w.Bounds.Y <= y && y < w.Bounds.Y + w.Bounds.Height);
+    }
 
     private RectD WindowRectInImage(WindowEnumerator.WindowItem w)
     {
@@ -1110,6 +1146,8 @@ public sealed class FreezeWindow : Window
     private List<Scene> SceneList()
     {
         var list = _host.Recall.Scenes.ToList();
+        // 아직 그리지 않은 화면이나 다시 편집 중인 지난 강의 장면도 ←/→ 로 돌아올 수 있어야 한다.
+        if (!list.Contains(_opened)) list.Add(_opened);
         if (!list.Contains(_scene)) list.Add(_scene);
         return list;
     }
@@ -1131,6 +1169,7 @@ public sealed class FreezeWindow : Window
         if (target == _scene) return;
         try { _ = target.Image; }
         catch (Exception ex) { ShowToast(ex.Message, 3); return; }
+        FinishInput(); // 그리던 것과 입력하던 글자는 원래 장면에 남긴다
         var leaving = _scene;
         _host.OnSceneLeft(leaving);
         if (!leaving.HasAnnotations && !leaving.Kept && _host.Recall.Contains(leaving) && !leaving.EverAnnotated) _host.Recall.Remove(leaving);
@@ -1147,7 +1186,7 @@ public sealed class FreezeWindow : Window
     private void ToggleKeep()
     {
         _scene.Kept = !_scene.Kept;
-        if (_scene.Kept) _host.Recall.Offer(_scene);
+        _scene.Dirty = true;
         _host.OnSceneChanged(_scene);
         UpdateSceneButtons();
         ShowToast(_scene.Kept ? "이 장면을 보관합니다(최근 장면에 남김)" : "보관 해제", 1.2);
@@ -1159,14 +1198,35 @@ public sealed class FreezeWindow : Window
     {
         if (_closing) return;
         _closing = true;
-        CommitText();
+        FinishInput();
         Close();
+    }
+
+    /// <summary>그리던 획과 입력하던 글자를 확정한다. 여기서 실패해도 정지 화면은 닫혀야 한다.</summary>
+    private void FinishInput()
+    {
+        try
+        {
+            if (_dragging) EndDrag();
+            CommitText();
+        }
+        catch (Exception ex) { Log.Error("마지막 판서를 확정하지 못함", ex); }
+    }
+
+    /// <summary>Alt+F4 처럼 Finish 를 거치지 않고 닫혀도 그리던 것과 입력하던 글자를 남긴다.</summary>
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel) return;
+        _closing = true;
+        FinishInput();
     }
 
     protected override void OnClosed(EventArgs e)
     {
         base.OnClosed(e);
         _closing = true;
+        SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         _toastTimer?.Stop();
         if (_eraserSizeChanged) _host.Store.Save();
         if (_mode == FreezeMode.Annotate) _host.OnSceneLeft(_scene);
@@ -1527,6 +1587,7 @@ public sealed class FreezeWindow : Window
     {
         HideRecallStrip();
         var list = SceneList();
+        _compareSel.IntersectWith(list);
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var s in list)
         {
@@ -1633,9 +1694,14 @@ public sealed class FreezeWindow : Window
 
     private void OpenCompare()
     {
-        if (_compareSel.Count != 2) return;
         var pair = SceneList().Where(_compareSel.Contains).ToList(); // 시간 순(왼쪽=이전)
-        _host.OnSceneLeft(_scene);
+        if (pair.Count != 2)
+        {
+            // 고른 뒤에 기록에서 정리된 장면이 있다.
+            ShowRecallStrip();
+            ShowToast("고른 장면이 기록에서 정리되었습니다. 비교할 장면을 다시 고르세요", 2);
+            return;
+        }
         _closing = true;
         Close();
         _host.OpenCompare(pair[0], pair[1], _monitor, _returnTo);
