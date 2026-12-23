@@ -95,7 +95,7 @@ public sealed class SessionWindow : Window
 
         // 상세
         var right = new DockPanel { Margin = new Thickness(8, 18, 22, 14) };
-        var exportBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
+        var exportBar = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
         exportBar.Children.Add(Ui.Button("학생용 내보내기 (Markdown + HTML)", () => Export(true, true), primary: true, icon: "export"));
         exportBar.Children.Add(Ui.Button("Markdown만", () => Export(true, false)));
         exportBar.Children.Add(Ui.Button("HTML만", () => Export(false, true)));
@@ -231,7 +231,7 @@ public sealed class SessionWindow : Window
         frame.SetResourceReference(Border.BackgroundProperty, "Scc.Canvas");
         sp.Children.Add(frame);
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+        var actions = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
         actions.Children.Add(Ui.Button("판서 다시 편집", () => EditScene(s), icon: "pen"));
         actions.Children.Add(Ui.Button("판서 포함 복사", () => _status.Text = _app.CopyImage(Renderer.Flatten(s.Image, s.State), out var err) ? "복사했습니다." : "복사 실패: " + err, icon: "copy"));
         sp.Children.Add(actions);
