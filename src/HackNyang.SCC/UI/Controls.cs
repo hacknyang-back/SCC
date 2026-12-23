@@ -65,6 +65,8 @@ public sealed class HotkeyBox : Border
     /// <summary>입력을 마친다. 다음 칸으로 옮기면 그 칸이 바로 키를 기다려 다음에 누른 키를 가로챈다.</summary>
     private void Leave()
     {
+        // 창은 마지막에 초점이 있던 칸을 기억했다가 초점을 되돌려 준다. 그 기억부터 지운다.
+        FocusManager.SetFocusedElement(FocusManager.GetFocusScope(this), null);
         if (Window.GetWindow(this) is { } w) Keyboard.Focus(w);
         else Keyboard.ClearFocus();
     }
