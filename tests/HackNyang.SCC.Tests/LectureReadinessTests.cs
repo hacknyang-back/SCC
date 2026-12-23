@@ -313,6 +313,7 @@ public class ReviewFindingTests
     [InlineData("결과\r\n---\r\n끝", "결과\r\n\\---\r\n")]
     [InlineData("결과\n===", "결과\n\\===")]
     [InlineData("- 첫째\n- 둘째", "- 첫째\n- 둘째")]
+    [InlineData("```\nssh <user>\n\nls <dir>\n```", "ssh <user>\n\nls <dir>\n```")]
     public void Markdown_text_does_not_vanish_or_turn_into_headings(string typed, string expected)
     {
         var md = Exporter.BuildMarkdown("수업", new List<Exporter.StudentScene> { new() { Title = "제목", Description = typed, Final = "images/001.png" } });

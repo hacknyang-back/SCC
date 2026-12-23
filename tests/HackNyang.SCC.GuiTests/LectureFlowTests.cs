@@ -542,6 +542,35 @@ public class SessionAndSettingsTests
     }
 
     [Fact]
+    public void One_scene_that_cannot_be_saved_does_not_hold_up_the_others()
+    {
+        string folder = _f.Ui(() => { _f.App.StartSession(); return _f.App.Session!.Folder; });
+        _f.OpenFreeze();
+        Input.Drag(200, 300, 400, 300);
+        Input.Keys(Input.Esc);
+        Wait(() => _f.Freeze == null);
+        var stuck = _f.Ui(() => _f.App.Session!.Scenes.Single());
+        int Failures() => AppFixture.LogLines().Count(l => l.Contains("강의 세션 저장 실패"));
+        int before = Failures();
+        using (File.Open(Path.Combine(stuck.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            _f.Ui(() => stuck.Dirty = true);
+            _f.OpenFreeze();
+            Input.Drag(200, 300, 400, 300);
+            Input.Drag(200, 400, 400, 400);
+            var drawing = _f.Freeze!.CurrentScene;
+            Assert.True(Wait(() => _f.Ui(() => !drawing.Dirty), 5000), "잠긴 장면 하나 때문에 지금 그리는 장면이 저장되지 않음");
+            for (int i = 0; i < 5; i++) { Input.Drag(200, 450 + i * 20, 400, 450 + i * 20); Thread.Sleep(1500); }
+            Assert.Equal(1, Failures() - before); // 실패한 뒤에는 한동안 다시 쓰지 않는다
+            Input.Keys(Input.Esc);
+            Wait(() => _f.Freeze == null);
+        }
+        _f.Ui(_f.App.EndSession);
+        Assert.False(_f.Ui(() => _f.App.SessionActive));
+        Assert.Equal(new[] { 1, 7 }, _f.Ui(() => LectureSession.Open(folder).Scenes.Select(s => s.State.Objects.Count).ToArray()));
+    }
+
+    [Fact]
     public void Redaction_moved_slowly_is_saved_where_it_was_dropped()
     {
         string folder = _f.Ui(() => { _f.App.StartSession(); return _f.App.Session!.Folder; });

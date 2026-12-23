@@ -111,7 +111,7 @@ public sealed class AppFixture : IDisposable
     }
 
     private int _logLines;
-    private static string[] LogLines()
+    public static string[] LogLines()
     {
         if (!File.Exists(AppInfo.LogFile)) return Array.Empty<string>();
         using var r = new StreamReader(new FileStream(AppInfo.LogFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
