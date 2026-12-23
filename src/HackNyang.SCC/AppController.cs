@@ -430,7 +430,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     /// <summary>느린 네트워크 폴더에서는 덜 자주 쓴다. 저장하는 동안 화면이 멈추기 때문이다.</summary>
     private static TimeSpan Longer(TimeSpan normal, TimeSpan took) =>
-        TimeSpan.FromSeconds(Math.Clamp(took.TotalSeconds * 20, normal.TotalSeconds, 600));
+        TimeSpan.FromSeconds(Math.Clamp(took.TotalSeconds * 20, normal.TotalSeconds, 120));
 
     /// <summary>
     /// 저장하고, 실패하면 처음 한 번만 알린다. 저장하지 못한 장면은 남겨 두었다가 잠시 뒤와 강의를 끝낼 때 다시 저장한다.

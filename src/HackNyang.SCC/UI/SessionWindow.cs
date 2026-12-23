@@ -114,7 +114,6 @@ public sealed class SessionWindow : Window
         Closing += (_, e) =>
         {
             if (_exporting) e.Cancel = true;
-            else if (_app.ShuttingDown) SaveCurrent();
             else if (!SaveOrAsk("닫기")) e.Cancel = true;
         };
         Activated += (_, _) => { if (!_exporting && _project != null && Stamp() != _shown) RefreshScenes(Selected ?? _project.Scenes.FirstOrDefault()); };
@@ -307,7 +306,7 @@ public sealed class SessionWindow : Window
     {
         while (SaveCurrent() is { } problem)
         {
-            if (_project == _app.Session) return true; // 기록 중인 강의는 앱이 들고 있다가 다시 저장한다
+            if (_app.ShuttingDown || _project == _app.Session) return true; // 끝나는 중에는 묻지 않는다. 기록 중인 강의는 앱이 들고 있다가 다시 저장한다
             if (_app.OverlayOpen) { _app.Notify("강의를 저장하지 못했습니다", problem); return false; }
             int r = SccDialog.Show("강의를 저장하지 못했습니다",
                 problem + "\n\n저장 폴더(USB, 네트워크, 동기화 폴더)를 확인하고 다시 시도하세요.",
