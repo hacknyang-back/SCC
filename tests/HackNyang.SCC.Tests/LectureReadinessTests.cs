@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using HackNyang.SCC.Annotation;
 using HackNyang.SCC.Capture;
 using HackNyang.SCC.Core;
@@ -279,6 +280,44 @@ public class ReviewFindingTests
         Assert.Equal("제목", copy.Title);
         Assert.Equal("", copy.Notes);
     });
+
+    [Fact]
+    public void Mosaic_is_correct_when_exporting_and_drawing_at_the_same_time()
+    {
+        BitmapSource img = null!;
+        Sta.Run(() => img = Img.Solid(200, 200, Colors.Magenta));
+        var problems = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        void Work(int seed) => Sta.Run(() =>
+        {
+            var rnd = new Random(seed);
+            var until = System.Diagnostics.Stopwatch.StartNew();
+            while (until.ElapsedMilliseconds < 3000 && problems.IsEmpty)
+            {
+                var r = new Int32Rect(0, 0, rnd.Next(1, 40), rnd.Next(1, 40));
+                try
+                {
+                    var m = Renderer.Mosaic(img, r, 8);
+                    if (m == null || m.PixelWidth != r.Width || m.PixelHeight != r.Height) problems.Enqueue($"{r} → {m?.PixelWidth}x{m?.PixelHeight}");
+                }
+                catch (Exception ex) { problems.Enqueue(ex.GetType().Name); }
+            }
+        });
+        var threads = Enumerable.Range(1, 4).Select(i => new Thread(() => Work(i))).ToList();
+        threads.ForEach(t => t.Start());
+        threads.ForEach(t => t.Join());
+        Assert.Empty(problems);
+    }
+
+    [Theory]
+    [InlineData("a ` b\r\n\r\nssh <user>\r\n\r\nc ` d", @"ssh \<user>")]
+    [InlineData("결과\r\n---\r\n끝", "결과\r\n\\---\r\n")]
+    [InlineData("결과\n===", "결과\n\\===")]
+    [InlineData("- 첫째\n- 둘째", "- 첫째\n- 둘째")]
+    public void Markdown_text_does_not_vanish_or_turn_into_headings(string typed, string expected)
+    {
+        var md = Exporter.BuildMarkdown("수업", new List<Exporter.StudentScene> { new() { Title = "제목", Description = typed, Final = "images/001.png" } });
+        Assert.Contains(expected, md);
+    }
 
     [Fact]
     public void Student_markdown_shows_the_text_as_typed()

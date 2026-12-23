@@ -505,12 +505,103 @@ public class SessionAndSettingsTests
             Input.Drag(200, 400, 400, 400);
             Input.Keys(Input.Esc);
             Wait(() => _f.Freeze == null);
-            _f.Ui(_f.App.EndSession);
+            _f.Post(_f.App.EndSession);
+            Answer("계속 기록");
             Assert.True(_f.Ui(() => _f.App.SessionActive), "저장하지 못했는데 강의가 끝남");
         }
         _f.Ui(_f.App.EndSession);
         Assert.False(_f.Ui(() => _f.App.SessionActive));
         Assert.Equal(2, _f.Ui(() => LectureSession.Open(folder).Scenes.Single().State.Objects.Count));
+    }
+
+    /// <summary>뜬 확인 창에서 단추를 누른다.</summary>
+    private void Answer(string button)
+    {
+        Window? Dialog() => _f.Ui(() => Application.Current.Windows.OfType<SccDialog>().FirstOrDefault(d => d.IsVisible));
+        Assert.True(Wait(() => Dialog() != null, 4000), "확인 창이 뜨지 않음");
+        Press(Dialog()!, button);
+        Assert.True(Wait(() => Dialog() == null, 2000));
+    }
+
+    [Fact]
+    public void Lecture_whose_folder_is_gone_can_still_be_ended()
+    {
+        _f.Ui(_f.App.StartSession);
+        _f.OpenFreeze();
+        Input.Drag(200, 300, 400, 300);
+        Input.Keys(Input.Esc);
+        Wait(() => _f.Freeze == null);
+        var scene = _f.Ui(() => _f.App.Session!.Scenes.Single());
+        using (File.Open(Path.Combine(scene.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            _f.Ui(() => scene.Dirty = true);
+            _f.Post(_f.App.EndSession);
+            Answer("저장하지 않고 끝내기");
+            Assert.False(_f.Ui(() => _f.App.SessionActive));
+        }
+    }
+
+    [Fact]
+    public void Redaction_moved_slowly_is_saved_where_it_was_dropped()
+    {
+        string folder = _f.Ui(() => { _f.App.StartSession(); return _f.App.Session!.Folder; });
+        _f.OpenFreeze();
+        Input.Keys((byte)'B');
+        Input.Drag(200, 200, 300, 260);
+        Input.Keys((byte)'V');
+        Input.Move(250, 230); Input.Down();
+        for (int i = 1; i <= 45; i++) { Input.Move(250 + i * 6, 230 + i * 4); Thread.Sleep(80); } // 저장 주기(3초)보다 오래 끈다
+        Input.Up();
+        var shown = _f.Ui(() => ((RedactAnnot)_f.Freeze!.CurrentScene.State.Objects.Single()).Rect);
+        Assert.InRange(shown.X, 455, 485);
+        Assert.True(Wait(() => SavedRect().X == shown.X, 8000), "옮긴 뒤 화면을 떠나지 않으면 저장되지 않음: " + SavedRect().X);
+        Input.Keys(Input.Esc);
+        Wait(() => _f.Freeze == null);
+        _f.Ui(_f.App.EndSession);
+        Assert.Equal(shown, SavedRect());
+        _f.AssertNoErrors();
+        RectD SavedRect() => _f.Ui(() => ((RedactAnnot)LectureSession.Open(folder).Scenes.Single().State.Objects.Single()).Rect);
+    }
+
+    [Fact]
+    public void Exit_knows_about_an_old_lecture_that_could_not_be_saved()
+    {
+        var root = Path.Combine(_f.Root, "projects");
+        var folder = _f.Ui(() =>
+        {
+            var p = LectureSession.Create(root, "지난 강의");
+            p.Track(new Scene { Image = HackNyang.SCC.Capture.ScreenCapturer.CaptureVirtualScreen().Image });
+            p.End();
+            _f.App.OpenSessionManager(p.Folder);
+            return p.Folder;
+        });
+        Thread.Sleep(500);
+        var w = _f.Ui(() => Field<SessionWindow>(_f.App, "_sessionWindow")!);
+        using (File.Open(Directory.GetFiles(folder, "scene.json", SearchOption.AllDirectories).Single(), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            _f.Ui(() => All<TextBox>(w).First().Text = "새 제목");
+            Assert.NotNull(_f.Ui(() => _f.App.SaveOpenWork()));
+        }
+        Assert.Null(_f.Ui(() => _f.App.SaveOpenWork()));
+        Assert.Equal("새 제목", _f.Ui(() => LectureSession.Open(folder).Scenes.Single().Title));
+    }
+
+    [Fact]
+    public void Finished_export_does_not_pop_up_over_another_program()
+    {
+        _f.Ui(() => _f.App.OpenSessionManager());
+        Thread.Sleep(400);
+        var w = _f.Ui(() => Field<SessionWindow>(_f.App, "_sessionWindow")!);
+        _f.FocusTarget(); // 내보내는 동안 슬라이드로 돌아간 상황
+        _f.Post(() => Call(w, "ShowExported", new Exporter.ExportResult(_f.Root, 1, 1, new()), true));
+        Thread.Sleep(700);
+        var popups = _f.Ui(() =>
+        {
+            var d = Application.Current.Windows.OfType<SccDialog>().Where(x => x.IsVisible).ToList();
+            d.ForEach(x => x.Close());
+            return d.Count;
+        });
+        Assert.Equal(0, popups);
     }
 
     [Fact]
