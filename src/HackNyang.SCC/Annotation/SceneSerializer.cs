@@ -85,6 +85,7 @@ public static class SceneSerializer
                 t.Text ??= "";
                 if (!(t.FontSize is >= 1 and <= 5000)) t.FontSize = 26;
             }
+            else if (o is NumberAnnot n && !(n.Diameter is >= 1 and <= 5000)) n.Diameter = 36;
         }
         return objects;
     }

@@ -2,7 +2,7 @@
   배포 ZIP 시험: 새 폴더에 풀어 실제로 켜고, 명령줄로 주요 화면을 연 뒤 끈다.
   시험용 프로필(SCC_PROFILE)을 쓰므로 쓰는 중인 SCC 와 설정을 건드리지 않는다.
   -Planted 를 주면 Windows DLL 과 이름이 같은 시험용 DLL(tests/planted.c)을 EXE 옆에 놓고 같은 시험을 한다.
-  하나라도 실리면 실패다. gcc 가 필요하다(GitHub 의 Windows 러너에는 들어 있다).
+  먼저 한 번 그냥 켜서 앱이 System32 에서 싣는 DLL 의 이름을 모으고, 아래에 적은 이름과 함께 놓는다. 하나라도 실리면 실패다. gcc 가 필요하다(GitHub 의 Windows 러너에는 들어 있다).
   사용: pwsh -File tests\smoke.ps1 -Zip <ZIP 경로> [-Sums <SHA256SUMS.txt 경로>] [-Planted]
 #>
 param([Parameter(Mandatory)][string]$Zip, [string]$Sums, [switch]$Planted)
@@ -32,6 +32,7 @@ public static class SmokeWin {
 function Wait-For([string]$what, [scriptblock]$cond, [int]$seconds = 30) {
     for ($i = 0; $i -lt $seconds * 5; $i++) { if (& $cond) { Write-Host "  OK  $what"; return }; Start-Sleep -Milliseconds 200 }
     if (Test-Path $log) { Get-Content $log -Encoding UTF8 | Write-Host }
+    if ($Planted -and $marker -and (Test-Path $marker)) { Write-Host "EXE 옆에서 실린 DLL: $((Get-Content $marker | Sort-Object -Unique) -join ', ')" }
     throw "실패: $what"
 }
 
@@ -78,7 +79,21 @@ if ($Planted) {
         'bcryptprimitives cfgmgr32 clbcatq combase cryptsp iphlpapi kernelbase msvcrt ncrypt rpcrt4 sechost sspicli userenv win32u wintrust wldp ws2_32'
         # .NET 실행 환경이 찾을 수 있는 것
         'clrjit coreclr hostfxr hostpolicy icu icuuc mscoree System.Globalization.Native') -split ' '
-    foreach ($n in $names) { Copy-Item $dll (Join-Path $work "$n.dll") }
+    $names = $names | ForEach-Object { "$_.dll" }
+    # Windows 의 DLL 이 스스로 부르는 DLL 은 손으로 적은 목록에 빠지기 쉽다. 실제로 실린 것을 모아 더한다.
+    $clean = Start-Process $exe -PassThru
+    Wait-For 'DLL 이름을 모으려고 먼저 켬' { [SmokeWin]::Titles($clean.Id) -contains 'HackNyang SCC' }
+    Start-Process $exe '--settings' -Wait
+    Wait-For '설정 창(이름 모으기)' { [SmokeWin]::Titles($clean.Id) -match '^설정' }
+    $clean.Refresh()
+    $system = Join-Path $env:windir 'System32\'
+    $seen = @($clean.Modules | Where-Object { $_.FileName -like "$system*" } | ForEach-Object { Split-Path $_.FileName -Leaf })
+    Start-Process $exe '--exit' -Wait
+    Wait-For '종료(이름 모으기)' { $clean.HasExited }
+    if ($seen -notcontains 'kernel32.dll') { throw '실린 DLL 의 이름을 모으지 못했습니다.' }
+    Remove-Item -Recurse -Force $data
+    $names = @($names) + $seen | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique
+    foreach ($n in $names) { Copy-Item $dll (Join-Path $work $n) }
     Write-Host "  OK  시험용 DLL $($names.Count)개를 EXE 옆에 놓음"
 }
 

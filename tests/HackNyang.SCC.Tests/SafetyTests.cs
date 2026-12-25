@@ -65,12 +65,38 @@ public class ImportedSettingsTests
         Assert.True(line.Length < 300);
     }
 
+    /// <summary>자동 저장이 말없이 꺼지면 강의를 잃을 수 있다.</summary>
     [Fact]
-    public void Turning_automatic_saving_off_asks_nothing()
+    public void Turning_automatic_saving_off_is_shown_too()
     {
         var mine = new AppSettings();
         mine.Save.AutoSave = mine.Session.StartOnLaunch = mine.General.LaunchAtLogin = true;
-        Assert.Empty(ImportReview.Changes(mine, new AppSettings()));
+        Assert.Equal(3, ImportReview.Changes(mine, new AppSettings()).Count);
+        Assert.True(ImportReview.KeepLocal(mine, new AppSettings()).Save.AutoSave);
+    }
+
+    /// <summary>파일에 없는 값은 기본값(켬)이 되므로, 펜만 담긴 파일도 꺼 둔 장면 기록을 다시 켤 수 있다.</summary>
+    [Fact]
+    public void Scene_recording_that_was_turned_off_does_not_come_back_unasked()
+    {
+        var mine = new AppSettings();
+        mine.Session.RecordOnFirstStroke = false;
+        var next = Import("""{ "schemaVersion": 1, "pen": { "widthDip": 7 } }""");
+        Assert.Single(ImportReview.Changes(mine, next));
+        Assert.False(ImportReview.KeepLocal(mine, next).Session.RecordOnFirstStroke);
+    }
+
+    [Fact]
+    public void A_long_folder_shows_where_it_really_ends()
+    {
+        var next = new AppSettings();
+        next.Save.Folder = @"C:\Users\me\Pictures\" + new string('a', 300) + @"\..\..\..\Public\" + "\u3164x";
+        var line = Assert.Single(ImportReview.Changes(new AppSettings(), next));
+        Assert.Contains(@"C:\Users\Public", line);
+        Assert.DoesNotContain('\u3164', line);
+
+        next.Save.Folder = @"C:\" + new string('a', 300) + @"\end";
+        Assert.EndsWith(@"\end", Assert.Single(ImportReview.Changes(new AppSettings(), next)));
     }
 }
 
@@ -122,6 +148,7 @@ public class ReceivedProjectTests
         {
             st.Objects.Add(new StrokeAnnot { Points = { new Pt(1, 1), new Pt(9, 9) }, Color = "#FF0000", Width = 3 });
             st.Objects.Add(new TextAnnot { Text = "abc", FontSize = 26, Color = "#FF0000" });
+            st.Objects.Add(new NumberAnnot { Diameter = 36, Color = "#FF0000" });
         });
         s.Track(scene);
         return s;
@@ -132,6 +159,9 @@ public class ReceivedProjectTests
     [InlineData("\"fontSize\": 26", "\"fontSize\": -1")]
     [InlineData("\"fontSize\": 26", "\"fontSize\": 1e308")]
     [InlineData("\"points\": [", "\"points\": null, \"x\": [")]
+    [InlineData("\"diameter\": 36", "\"diameter\": 0")]
+    [InlineData("\"diameter\": 36", "\"diameter\": -1e308")]
+    [InlineData("\"diameter\": 36", "\"diameter\": 1e30")]
     public void One_broken_annotation_does_not_stop_the_whole_export(string from, string to) => Sta.Run(() =>
     {
         using var d = new TempDir();

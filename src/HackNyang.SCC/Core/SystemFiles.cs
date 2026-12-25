@@ -20,15 +20,16 @@ internal static class SystemFiles
     /// <summary>다른 코드가 DLL 을 찾기 전에, Main 의 맨 앞에서 한 번 부른다.</summary>
     public static void PreferSystem32()
     {
-        CoreLibraries.LoadFromSystem32();
+        // 순서가 중요하다. Windows 의 DLL 도 다른 DLL 을 이름만으로 부르므로(예: windows.storage), 찾는 곳부터 바꾸고 부른다.
         NativeMethods.SetDefaultDllDirectories(NativeMethods.LOAD_LIBRARY_SEARCH_SYSTEM32 | NativeMethods.LOAD_LIBRARY_SEARCH_USER_DIRS);
+        CoreLibraries.LoadFromSystem32();
         AppDomain.CurrentDomain.AssemblyLoad += (_, e) => Guard(e.LoadedAssembly);
         foreach (var a in AppDomain.CurrentDomain.GetAssemblies()) Guard(a);
     }
 
     private static void Guard(Assembly a)
     {
-        // CoreLib 은 이 방법을 받지 않고, GdiPlus 는 스스로 같은 것을 등록한다(두 번 등록하면 예외).
+        // CoreLib 은 이 방법을 받지 않고, GdiPlus 는 스스로 등록하는 코드가 있어 건드리지 않는다(두 번 등록하면 예외).
         if (a.IsDynamic || a == typeof(object).Assembly || a.GetName().Name == "System.Private.Windows.GdiPlus") return;
         try
         {
@@ -47,7 +48,6 @@ internal static class SystemFiles
     {
         public static void LoadFromSystem32()
         {
-            uint none = 0;
             GetCurrentProcessId();
             RtlNtStatusToDosError(0);
             free(0);
@@ -58,7 +58,7 @@ internal static class SystemFiles
             IsUserAnAdmin();
             BCryptGetFipsAlgorithmMode(out _);
             CertFreeCertificateContext(0);
-            GetUserNameExW(0, 0, ref none);
+            FreeContextBuffer(0);
             IdnToAscii(0, 0, 0, 0, 0);
         }
 
@@ -72,7 +72,7 @@ internal static class SystemFiles
         [DllImport("shell32.dll")] private static extern int IsUserAnAdmin();
         [DllImport("BCrypt.dll")] private static extern int BCryptGetFipsAlgorithmMode(out byte enabled);
         [DllImport("crypt32.dll")] private static extern int CertFreeCertificateContext(nint context);
-        [DllImport("secur32.dll")] private static extern byte GetUserNameExW(int format, nint name, ref uint size);
+        [DllImport("secur32.dll")] private static extern int FreeContextBuffer(nint buffer);
         [DllImport("Normaliz.dll")] private static extern int IdnToAscii(uint flags, nint text, int length, nint ascii, int size);
     }
 }

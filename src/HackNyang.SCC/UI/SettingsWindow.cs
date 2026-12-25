@@ -540,7 +540,7 @@ public sealed class SettingsWindow : Window
             {
                 int r = SccDialog.Show("저장 위치나 자동 동작도 바꾸는 설정입니다",
                     "이 파일을 모두 가져오면 다음이 바뀝니다.\n\n" + string.Join("\n", changes) +
-                    "\n\n남에게 받은 파일이면 [지금 값 유지]를 고르세요. 도구와 색, 단축키는 그대로 가져옵니다.",
+                    "\n\n남에게 받은 파일이면 [지금 값 유지]를 고르세요. 도구, 색, 단축키 같은 나머지는 그대로 가져옵니다.",
                     new[] { "지금 값 유지", "모두 가져오기", "취소" }, 0, warning: true);
                 if (r is not (0 or 1)) return;
                 if (r == 0) imported = ImportReview.KeepLocal(S, imported);
