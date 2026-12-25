@@ -222,10 +222,10 @@ public sealed class SessionWindow : Window
         catch (Exception ex) { Log.Error("장면 미리보기 실패", ex); return null; } // 원본 파일이 없는 장면 하나 때문에 목록이 멈추지 않게
     }
 
-    private static BitmapSource MakeThumbnail(Scene s, int width)
+    internal static BitmapSource MakeThumbnail(Scene s, int width)
     {
         var flat = Renderer.Flatten(s.Image, s.State);
-        double scale = width / (double)flat.PixelWidth;
+        double scale = Math.Min(1, width / (double)flat.PixelWidth); // 좁고 긴 그림을 늘리면 몇 GB 가 된다
         return PixelTools.Copy(new TransformedBitmap(flat, new ScaleTransform(scale, scale))); // 작은 사본만 남긴다.
     }
 

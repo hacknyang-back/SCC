@@ -1666,11 +1666,11 @@ public sealed class FreezeWindow : Window
         Canvas.SetTop(_recallStrip, Math.Max(8, ActualHeight - _recallStrip.DesiredSize.Height - 24));
     }
 
-    private static BitmapSource Thumb(Scene s, double w, double h)
+    internal static BitmapSource Thumb(Scene s, double w, double h)
     {
         // 판서 레이어만 작게 그린다(원본은 공유 비트맵을 그대로 축소 표시).
         var dv = new DrawingVisual();
-        double sc = Math.Max(w / s.PixelWidth, h / s.PixelHeight);
+        double sc = Math.Min(1, Math.Max(w / s.PixelWidth, h / s.PixelHeight)); // 좁고 긴 그림을 늘리면 몇 GB 가 된다
         using (var dc = dv.RenderOpen())
         {
             dc.PushTransform(new ScaleTransform(sc, sc));

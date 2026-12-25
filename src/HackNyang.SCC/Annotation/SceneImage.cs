@@ -16,6 +16,8 @@ namespace HackNyang.SCC.Annotation;
 public sealed class SceneImage
 {
     private const int ThumbWidth = 336;
+    /// <summary>파일에서 여는 원본의 최대 픽셀 수. 8K 모니터 네 대(15360×8640)보다 조금 크다. 몇 KB 짜리 파일이 몇 GB 로 풀리지 않게 한다.</summary>
+    private const long MaxFilePixels = 150_000_000;
     private readonly object _gate = new();
     private BitmapSource? _raw;
     private WeakReference<BitmapSource>? _recent;
@@ -37,7 +39,8 @@ public sealed class SceneImage
     public static SceneImage FromFile(string path)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var frame = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+        var frame = PixelTools.OpenPng(fs, BitmapCreateOptions.DelayCreation);
+        if ((long)frame.PixelWidth * frame.PixelHeight > MaxFilePixels) throw new InvalidDataException($"그림이 너무 큽니다({frame.PixelWidth}×{frame.PixelHeight}).");
         return new SceneImage(path, frame.PixelWidth, frame.PixelHeight);
     }
 
@@ -142,8 +145,18 @@ public static class PixelTools
         return bmp;
     }
 
-    public static BitmapSource Decode(Stream s) =>
-        Copy(BitmapDecoder.Create(s, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.None).Frames[0]);
+    private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+    public static BitmapSource Decode(Stream s) => Copy(OpenPng(s, BitmapCreateOptions.PreservePixelFormat));
+
+    /// <summary>SCC 가 쓰는 PNG 만 연다. 첫 8바이트를 먼저 보아, 이름만 PNG 인 파일이 PC 에 깔린 다른 그림 해독기로 넘어가지 않게 한다.</summary>
+    internal static BitmapFrame OpenPng(Stream s, BitmapCreateOptions options)
+    {
+        Span<byte> head = stackalloc byte[8];
+        if (s.ReadAtLeast(head, 8, false) < 8 || !head.SequenceEqual(PngSignature)) throw new InvalidDataException("PNG 그림이 아닙니다.");
+        s.Position = 0;
+        return BitmapDecoder.Create(s, options, BitmapCacheOption.None).Frames[0];
+    }
 
     public static byte[] EncodePng(BitmapSource bmp)
     {

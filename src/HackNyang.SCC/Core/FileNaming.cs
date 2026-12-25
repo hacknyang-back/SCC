@@ -9,6 +9,10 @@ namespace HackNyang.SCC.Core;
 /// <summary>저장 파일명 규칙과 충돌 회피. 기존 파일은 절대 덮어쓰지 않는다.</summary>
 public static class FileNaming
 {
+    public const string DefaultPattern = "{date}_{seq:000}";
+    /// <summary>Windows 의 파일 이름 한도(255자)에서 확장자와 겹칠 때 붙는 번호 자리를 뺀 길이.</summary>
+    private const int MaxLength = 200;
+
     private static readonly Regex Token = new(@"\{(date|time|seq)(?::([^}]+))?\}", RegexOptions.Compiled);
 
     /// <summary>
@@ -30,7 +34,14 @@ public static class FileNaming
         return Unique(Path.Combine(folder, Sanitize(Expand(pattern, now, 0)) + extension));
     }
 
-    public static string Expand(string pattern, DateTime now, int seq) => Token.Replace(pattern, m =>
+    /// <summary>규칙대로 만든 이름. 너무 길어 저장할 수 없으면 기본 규칙을 쓴다.</summary>
+    public static string Expand(string pattern, DateTime now, int seq)
+    {
+        var name = pattern.Length <= MaxLength ? Fill(pattern, now, seq) : "";
+        return name.Length is > 0 and <= MaxLength ? name : Fill(DefaultPattern, now, seq);
+    }
+
+    private static string Fill(string pattern, DateTime now, int seq) => Token.Replace(pattern, m =>
     {
         var fmt = m.Groups[2].Success ? m.Groups[2].Value : null;
         return m.Groups[1].Value switch
@@ -42,9 +53,13 @@ public static class FileNaming
         };
     });
 
-    /// <summary>형식을 잘못 적어도 저장은 되어야 한다. 그때는 기본 형식을 쓴다.</summary>
+    /// <summary>
+    /// 형식을 잘못 적어도 저장은 되어야 한다. 그때는 기본 형식을 쓴다.
+    /// D999999999 처럼 자릿수를 크게 적은 형식도 쓰지 않는다. 글자 몇 개로 몇 GB 짜리 이름을 만든다.
+    /// </summary>
     private static string Format(IFormattable value, string? format, string fallback)
     {
+        if (format is { Length: > 3 } && char.IsAsciiLetter(format[0]) && format.AsSpan(1).ContainsAnyInRange('0', '9')) format = null;
         try { return value.ToString(format ?? fallback, null); }
         catch (FormatException) { return value.ToString(fallback, null); }
     }

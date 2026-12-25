@@ -3,6 +3,7 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using HackNyang.SCC.Annotation;
 using HackNyang.SCC.Core;
 using HackNyang.SCC.Session;
@@ -98,6 +99,31 @@ public class ImportedSettingsTests
         next.Save.Folder = @"C:\" + new string('a', 300) + @"\end";
         Assert.EndsWith(@"\end", Assert.Single(ImportReview.Changes(new AppSettings(), next)));
     }
+
+    /// <summary>파일 이름 규칙은 가져올 때 묻지 않으므로, 어떤 규칙이 와도 저장은 되어야 한다.</summary>
+    [Theory]
+    [InlineData("{seq:D999999}")]
+    [InlineData("{seq:n999999}")]
+    [InlineData("{seq:D99}{seq:D99}{seq:D99}")]
+    [InlineData("{date:F}{date:F}{date:F}{date:F}{date:F}{date:F}{date:F}{date:F}{date:F}{date:F}{date:F}{date:F}")]
+    [InlineData("LONG")]
+    public void A_file_name_rule_from_a_file_cannot_make_saving_fail(string pattern)
+    {
+        using var d = new TempDir();
+        if (pattern == "LONG") pattern = new string('a', 400);
+        var save = Import("{ \"schemaVersion\": 1, \"save\": { \"pattern\": \"" + pattern + "\" } }").Save;
+        Assert.InRange(FileNaming.Expand(save.Pattern, DateTime.Now, 1).Length, 1, 200);
+        var path = FileNaming.NextPath(d.Path, save.Pattern, ".png", DateTime.Now);
+        SceneSerializer.SavePng(Img.Solid(4, 4, Colors.White), path);
+        Assert.True(File.Exists(path));
+    }
+
+    [Theory]
+    [InlineData("{seq:0000}", "0007")]
+    [InlineData("{seq:D4}", "0007")]
+    [InlineData("{seq}", "007")]
+    public void Ordinary_number_rules_stay_as_they_were(string pattern, string expected) =>
+        Assert.Equal(expected, FileNaming.Expand(pattern, DateTime.Now, 7));
 }
 
 /// <summary>EXE 가 있는 폴더(예: 다운로드 폴더)에 놓인 파일을 Windows 의 것으로 잘못 부르지 않는지 본다.</summary>
@@ -183,5 +209,76 @@ public class ReceivedProjectTests
         var mine = LectureSession.Create(d.Path, "mine");
         mine.Add(received);
         Assert.Equal(Path.Combine(mine.Folder, "scenes"), Path.GetDirectoryName(Path.GetFullPath(received.ProjectFolder!)));
+    });
+
+    /// <summary>내보내는 동안에는 앱을 끌 수 없다. 글 하나 때문에 내보내기가 끝나지 않으면 작업 관리자로 꺼야 한다.</summary>
+    [Theory]
+    [InlineData("x", '`', "a")]
+    [InlineData("", '`', "a")]
+    [InlineData("", '~', "a\n")]
+    public async Task Text_with_long_rows_of_code_marks_is_still_exported_quickly(string before, char mark, string after)
+    {
+        var text = before + new string(mark, 20_000) + string.Concat(Enumerable.Repeat(after, 20_000));
+        var work = Task.Run(() => Exporter.BuildMarkdown("n", new List<Exporter.StudentScene> { new() { Title = "t", Description = text, Final = "a.png" } }));
+        Assert.True(await Task.WhenAny(work, Task.Delay(TimeSpan.FromSeconds(5))) == work, "5초 안에 끝나지 않음");
+    }
+
+    private static void SaveAs(BitmapEncoder encoder, BitmapSource image, string path)
+    {
+        encoder.Frames.Add(BitmapFrame.Create(image));
+        using var fs = File.Create(path);
+        encoder.Save(fs);
+    }
+
+    /// <summary>SCC 는 원본을 PNG 로만 쓴다. 다른 형식을 받아 주면 PC 에 깔린 온갖 그림 해독기까지 남의 파일을 읽게 된다.</summary>
+    [Theory]
+    [InlineData(typeof(BmpBitmapEncoder))]
+    [InlineData(typeof(TiffBitmapEncoder))]
+    [InlineData(typeof(WmpBitmapEncoder))]
+    [InlineData(typeof(PngBitmapEncoder), 1)]
+    public void Only_png_is_read_as_the_original_picture(Type encoder, int opened = 0) => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var s = Project(d.Path);
+        SaveAs((BitmapEncoder)Activator.CreateInstance(encoder)!, Img.Solid(60, 40, Colors.White), Path.Combine(s.Scenes[0].ProjectFolder!, "original.png"));
+        Assert.Equal(opened, LectureSession.Open(s.Folder).Scenes.Count);
+    });
+
+    /// <summary>몇 KB 짜리 PNG 도 풀면 몇 GB 가 될 수 있다. 8K 모니터 네 대를 한 번에 찍은 크기까지만 연다.</summary>
+    [Theory]
+    [InlineData(15360, 8640, 1)]
+    [InlineData(16000, 16000, 0)]
+    public void A_small_file_cannot_unpack_into_a_huge_picture(int w, int h, int opened) => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var s = Project(d.Path);
+        int stride = (w + 7) / 8;
+        SaveAs(new PngBitmapEncoder(), BitmapSource.Create(w, h, 96, 96, PixelFormats.BlackWhite, null, new byte[stride * h], stride), Path.Combine(s.Scenes[0].ProjectFolder!, "original.png"));
+        Assert.Equal(opened, LectureSession.Open(s.Folder).Scenes.Count);
+    });
+
+    /// <summary>가로 10픽셀짜리 긴 그림을 목록 크기로 늘리면 픽셀이 수백 배가 된다.</summary>
+    [Fact]
+    public void Previews_never_make_a_picture_bigger() => Sta.Run(() =>
+    {
+        var s = new Scene { Image = Img.Solid(10, 5000, Colors.White) };
+        foreach (var made in new[] { UI.SessionWindow.MakeThumbnail(s, 200), Overlay.FreezeWindow.Thumb(s, 168, 110) })
+            Assert.InRange(made.PixelWidth * made.PixelHeight, 1, 10 * 5000);
+    });
+
+    [Theory]
+    [InlineData("..")]
+    [InlineData(".. ")]
+    [InlineData(@"..\\..")]
+    [InlineData("a/../..")]
+    [InlineData("OWN", 1)]
+    public void Scene_list_cannot_point_outside_the_scenes_folder(string name, int opened = 0) => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var s = Project(d.Path);
+        foreach (var place in new[] { s.Folder, d.Path }) SceneSerializer.SaveToFolder(new Scene { Image = Img.Solid(4, 4, Colors.White), Title = "밖" }, place);
+        if (name == "OWN") name = Path.GetFileName(s.Scenes[0].ProjectFolder!);
+        File.WriteAllText(Path.Combine(s.Folder, "project.json"), "{ \"scenes\": [\"" + name + "\"] }");
+        Assert.Equal(opened, LectureSession.Open(s.Folder).Scenes.Count);
     });
 }

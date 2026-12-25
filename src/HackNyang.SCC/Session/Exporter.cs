@@ -153,8 +153,9 @@ public static class Exporter
     /// <summary>
     /// 입력한 글자가 사라지거나 제목으로 바뀌지 않게 한다: &lt;user&gt;, \\서버\공유, "# apt update", 글 아래의 "---".
     /// 굵게(**)나 `코드`, 코드 울타리처럼 일부러 쓴 표시는 그대로 둔다.
+    /// 백틱이나 물결이 길게 이어져도 한 번만 훑는다: 이어진 표시는 통째로 하나로 보고((?&gt;…)), 닫히지 않은 울타리는 글 끝까지를 코드로 본다.
     /// </summary>
-    private static string MarkdownText(string s) => Regex.Replace(s, @"(?<=^ {0,3})(?<fence>`{3,}|~{3,})[\s\S]*?\n {0,3}\k<fence>|(?<tick>`+)(?:(?!\n\s*\n)[^`])+\k<tick>|[\\<]|&(?=#?\w+;)|(?<=^ {0,3})(?:#(?=#{0,5}(\s|$))|(?:-+|=+)(?=[ \t]*\r?$))",
+    private static string MarkdownText(string s) => Regex.Replace(s, @"(?<=^ {0,3})(?<fence>(?>`{3,})(?![^\n]*`)|(?>~{3,}))(?=[^\n]*\n)[\s\S]*?(?:\n {0,3}\k<fence>|\z)|(?<!`)(?<tick>(?>`+))(?>(?:(?!\n\s*\n)[^`])+)\k<tick>|[\\<]|&(?=#?\w+;)|(?<=^ {0,3})(?:#(?=#{0,5}(\s|$))|(?:-+|=+)(?=[ \t]*\r?$))",
         m => m.Value[0] is '`' or '~' ? m.Value : "\\" + m.Value, RegexOptions.Multiline);
 
     private static string OneLine(string s) => s.Replace("\r", " ").Replace("\n", " ").Trim();

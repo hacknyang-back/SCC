@@ -314,6 +314,9 @@ public class ReviewFindingTests
     [InlineData("결과\n===", "결과\n\\===")]
     [InlineData("- 첫째\n- 둘째", "- 첫째\n- 둘째")]
     [InlineData("```\nssh <user>\n\nls <dir>\n```", "ssh <user>\n\nls <dir>\n```")]
+    [InlineData("```ssh``` 다음에 <user>\n끝", @"다음에 \<user>")]
+    [InlineData("~~~\nssh <user>\n~~~\n그리고 <host>", "ssh <user>\n~~~\n그리고 \\<host>")]
+    [InlineData("`ssh <a>` 와 ``ls `<b>` `` 와 <c>", @"`ssh <a>` 와 ``ls `<b>` `` 와 \<c>")]
     public void Markdown_text_does_not_vanish_or_turn_into_headings(string typed, string expected)
     {
         var md = Exporter.BuildMarkdown("수업", new List<Exporter.StudentScene> { new() { Title = "제목", Description = typed, Final = "images/001.png" } });

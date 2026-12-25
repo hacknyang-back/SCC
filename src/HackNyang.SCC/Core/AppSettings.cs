@@ -269,7 +269,7 @@ public sealed class SaveSettings
     public bool AutoSave { get; set; }
     /// <summary>null 이면 사진\HackNyang SCC</summary>
     public string? Folder { get; set; }
-    public string Pattern { get; set; } = "{date}_{seq:000}";
+    public string Pattern { get; set; } = FileNaming.DefaultPattern;
     public string Format { get; set; } = "png";
 }
 
