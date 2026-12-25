@@ -35,6 +35,7 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        SystemFiles.PreferSystem32();
         if (args.Length == 2 && args[0] == "--export-icon")
         {
             IconExport.Write(args[1]);

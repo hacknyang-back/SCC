@@ -1,9 +1,11 @@
 ﻿<#
   배포 ZIP 시험: 새 폴더에 풀어 실제로 켜고, 명령줄로 주요 화면을 연 뒤 끈다.
   시험용 프로필(SCC_PROFILE)을 쓰므로 쓰는 중인 SCC 와 설정을 건드리지 않는다.
-  사용: pwsh -File tests\smoke.ps1 -Zip <ZIP 경로> [-Sums <SHA256SUMS.txt 경로>]
+  -Planted 를 주면 Windows DLL 과 이름이 같은 시험용 DLL(tests/planted.c)을 EXE 옆에 놓고 같은 시험을 한다.
+  하나라도 실리면 실패다. gcc 가 필요하다(GitHub 의 Windows 러너에는 들어 있다).
+  사용: pwsh -File tests\smoke.ps1 -Zip <ZIP 경로> [-Sums <SHA256SUMS.txt 경로>] [-Planted]
 #>
-param([Parameter(Mandatory)][string]$Zip, [string]$Sums)
+param([Parameter(Mandatory)][string]$Zip, [string]$Sums, [switch]$Planted)
 $ErrorActionPreference = 'Stop'
 Add-Type @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
@@ -14,6 +16,7 @@ public static class SmokeWin {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryW(string path);
   public static void QueryEndSession(int pid) {
     var all = new List<IntPtr>();
     EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) all.Add(h); return true; }, IntPtr.Zero);
@@ -58,6 +61,20 @@ $pv = (Get-Item $exe).VersionInfo.ProductVersion
 if ($pv -ne $version) { throw "EXE 제품 버전 $pv 이 ZIP 이름의 $version 과 다릅니다." }
 Write-Host "  OK  제품 버전 $pv"
 
+if ($Planted) {
+    $marker = Join-Path $work 'planted.txt'
+    $dll = Join-Path $work 'control.dll'
+    $env:SCC_PLANT = $marker
+    gcc -shared -O1 -o $dll (Join-Path $PSScriptRoot 'planted.c')
+    if ($LASTEXITCODE -ne 0) { throw '시험용 DLL 을 만들지 못했습니다.' }
+    # 시험용 DLL 이 정말 표시를 남기는지 먼저 본다. 남기지 못하면 아래 시험은 언제나 통과해 버린다.
+    if ([SmokeWin]::LoadLibraryW($dll) -eq [IntPtr]::Zero -or -not (Test-Path $marker)) { throw '시험용 DLL 이 표시를 남기지 않습니다.' }
+    Remove-Item $marker
+    $names = 'advapi32 comctl32 comdlg32 crypt32 cryptbase d3d9 dwmapi dwrite dxcore gdi32 imm32 kernel32 msctf oleaut32 powrprof profapi propsys shcore shell32 shlwapi urlmon uxtheme version windowscodecs winmm winsta wtsapi32' -split ' '
+    foreach ($n in $names) { Copy-Item $dll (Join-Path $work "$n.dll") }
+    Write-Host "  OK  시험용 DLL $($names.Count)개를 EXE 옆에 놓음"
+}
+
 $app = Start-Process $exe -PassThru
 try {
     Wait-For '첫 실행: 안내 창' { [SmokeWin]::Titles($app.Id) -contains 'HackNyang SCC' }
@@ -101,5 +118,9 @@ Write-Host '  OK  로그오프할 때 강의 세션 저장'
 $errors = @(Get-Content $log -Encoding UTF8) -match '\[ERROR\]'
 if ($errors) { $errors | Write-Host; throw '로그에 오류가 있습니다.' }
 Write-Host '  OK  로그에 오류 없음'
-Remove-Item -Recurse -Force $work, $data
+if ($Planted) {
+    if (Test-Path $marker) { throw "EXE 옆의 DLL 을 실었습니다: $((Get-Content $marker | Sort-Object -Unique) -join ', ')" }
+    Write-Host '  OK  EXE 옆에 놓은 DLL 을 하나도 싣지 않음'
+}
+Remove-Item -Recurse -Force $work, $data -ErrorAction $(if ($Planted) { 'SilentlyContinue' } else { 'Stop' }) # 이 창이 실은 control.dll 은 지울 수 없다
 Write-Host "배포 ZIP 시험 통과: $name"

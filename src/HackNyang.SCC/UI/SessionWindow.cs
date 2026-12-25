@@ -454,7 +454,7 @@ public sealed class SessionWindow : Window
         try
         {
             Directory.CreateDirectory(folder);
-            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(SystemFiles.Explorer, $"\"{folder}\"") { UseShellExecute = true });
         }
         catch (Exception ex) { Log.Error("탐색기 열기 실패", ex); }
     }

@@ -527,10 +527,24 @@ public sealed class SettingsWindow : Window
     private void ImportSettings()
     {
         var d = new OpenFileDialog { Title = "설정 가져오기", Filter = "JSON|*.json" };
-        if (d.ShowDialog(this) != true) return;
+        if (d.ShowDialog(this) == true) ImportFrom(d.FileName);
+    }
+
+    internal void ImportFrom(string path)
+    {
         try
         {
-            var imported = SettingsStore.ReadForImport(d.FileName);
+            var imported = SettingsStore.ReadForImport(path);
+            var changes = ImportReview.Changes(S, imported);
+            if (changes.Count > 0)
+            {
+                int r = SccDialog.Show("저장 위치나 자동 동작도 바꾸는 설정입니다",
+                    "이 파일을 모두 가져오면 다음이 바뀝니다.\n\n" + string.Join("\n", changes) +
+                    "\n\n남에게 받은 파일이면 [지금 값 유지]를 고르세요. 도구와 색, 단축키는 그대로 가져옵니다.",
+                    new[] { "지금 값 유지", "모두 가져오기", "취소" }, 0, warning: true);
+                if (r is not (0 or 1)) return;
+                if (r == 0) imported = ImportReview.KeepLocal(S, imported);
+            }
             try { _app.Store.Export(FileNaming.Unique(Path.Combine(_app.Store.Folder, $"settings.before-import-{DateTime.Now:yyyyMMdd-HHmmss}.json"))); } catch { }
             imported.General.FirstRunDone = true;
             ReplaceSettings(imported);
@@ -546,7 +560,7 @@ public sealed class SettingsWindow : Window
     {
         try
         {
-            if (File.Exists(path)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+            if (File.Exists(path)) Process.Start(new ProcessStartInfo(SystemFiles.Explorer, $"/select,\"{path}\"") { UseShellExecute = true });
             else SessionWindow.OpenInExplorer(Path.GetDirectoryName(path) ?? path);
         }
         catch (Exception ex) { Log.Error("위치 열기 실패", ex); }

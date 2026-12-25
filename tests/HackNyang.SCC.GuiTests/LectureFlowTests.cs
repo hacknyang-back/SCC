@@ -799,6 +799,34 @@ public class SessionAndSettingsTests
     }
 
     [Fact]
+    public void Imported_settings_do_not_move_where_screens_are_saved_without_asking()
+    {
+        var file = Path.Combine(_f.Root, "received.json");
+        Directory.CreateDirectory(_f.Root);
+        File.WriteAllText(file, """
+            { "schemaVersion": 1, "pen": { "widthDip": 7 },
+              "save": { "autoSave": true, "folder": "\\\\server.example\\share" }, "session": { "startOnLaunch": true } }
+            """);
+        var s = _f.App.Settings;
+        var (folder, width) = _f.Ui(() => (s.Save.Folder, s.Pen.WidthDip));
+        _f.Ui(() => _f.App.OpenSettings());
+        var w = _f.Ui(() => Field<SettingsWindow>(_f.App, "_settingsWindow")!);
+
+        _f.Post(() => w.ImportFrom(file));
+        Answer("취소");
+        Assert.Equal((folder, width), _f.Ui(() => (s.Save.Folder, s.Pen.WidthDip)));
+
+        _f.Post(() => w.ImportFrom(file));
+        Wait(() => _f.Ui(() => Application.Current.Windows.OfType<SccDialog>().Any(d => d.IsVisible)));
+        _f.Shot("settings-import-question");
+        Answer("지금 값 유지");
+        Assert.True(Wait(() => _f.Ui(() => s.Pen.WidthDip == 7)), "도구 설정을 가져오지 않음");
+        Assert.Equal((folder, false, false), _f.Ui(() => (s.Save.Folder, s.Save.AutoSave, s.Session.StartOnLaunch)));
+        _f.Ui(() => { s.Pen.WidthDip = width; _f.App.Store.Save(); });
+        _f.AssertNoErrors();
+    }
+
+    [Fact]
     public void Every_settings_page_opens()
     {
         foreach (var page in new[] { "general", "toolbar", "pen", "number", "mask", "hotkeys", "recall", "live", "about" })
