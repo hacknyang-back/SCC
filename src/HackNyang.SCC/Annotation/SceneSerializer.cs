@@ -72,13 +72,30 @@ public static class SceneSerializer
     public static Scene FromDocument(SceneDocument d, BitmapSource image, string? folder) =>
         FromDocument(d, new SceneImage(image), Scene.HashPixels(image), folder);
 
+    private static bool IsPlainId(string? id) => !string.IsNullOrEmpty(id) && id.Length <= 64 && id.All(char.IsAsciiLetterOrDigit);
+
+    /// <summary>판서 하나가 망가졌다고 강의 전체를 내보내지 못하는 일이 없게, 그릴 수 없는 값을 그릴 수 있는 값으로 바꾼다.</summary>
+    private static List<Annot> Repair(List<Annot> objects)
+    {
+        foreach (var o in objects)
+        {
+            if (o is StrokeAnnot s) s.Points ??= new List<Pt>();
+            else if (o is TextAnnot t)
+            {
+                t.Text ??= "";
+                if (!(t.FontSize is >= 1 and <= 5000)) t.FontSize = 26;
+            }
+        }
+        return objects;
+    }
+
     private static Scene FromDocument(SceneDocument d, SceneImage pixels, ulong hash, string? folder) => new Scene
     {
-        Id = string.IsNullOrEmpty(d.Id) ? Guid.NewGuid().ToString("N")[..12] : d.Id,
+        Id = IsPlainId(d.Id) ? d.Id : Guid.NewGuid().ToString("N")[..12], // 폴더 이름에 쓰이므로 경로가 섞인 값은 버린다
         Pixels = pixels, CapturedAt = d.CapturedAt, Source = d.Source, ImageHash = hash,
         Title = d.Title ?? "", Description = d.Description ?? "", Command = d.Command ?? "", Notes = d.Notes ?? "",
         Excluded = d.Excluded, Kept = d.Kept, Order = d.Order, ProjectFolder = folder, EverAnnotated = d.Objects.Count > 0,
-        State = new SceneState { Objects = d.Objects, Crop = d.Crop, NumberStart = d.NumberStart, NumberAfterId = d.NumberAfterId },
+        State = new SceneState { Objects = Repair(d.Objects), Crop = d.Crop, NumberStart = d.NumberStart, NumberAfterId = d.NumberAfterId },
     };
 
     public static void SavePng(BitmapSource bmp, string path)

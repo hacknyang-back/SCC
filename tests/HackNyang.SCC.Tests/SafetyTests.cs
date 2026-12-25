@@ -1,6 +1,9 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Windows.Media;
+using HackNyang.SCC.Annotation;
 using HackNyang.SCC.Core;
+using HackNyang.SCC.Session;
 
 namespace HackNyang.SCC.Tests;
 
@@ -83,4 +86,51 @@ public class SystemFilesTests
     [Fact]
     public void Own_native_calls_look_only_in_system32() =>
         Assert.Equal(DllImportSearchPath.System32, typeof(AppInfo).Assembly.GetCustomAttribute<DefaultDllImportSearchPathsAttribute>()?.Paths);
+}
+
+/// <summary>남에게 받았거나 일부가 망가진 강의 프로젝트.</summary>
+public class ReceivedProjectTests
+{
+    private static string SceneFile(LectureSession s) => Path.Combine(s.Scenes[0].ProjectFolder!, "scene.json");
+
+    private static LectureSession Project(string root)
+    {
+        var s = LectureSession.Create(root);
+        var scene = new Scene { Image = Img.Solid(60, 40, Colors.White), Title = "t" };
+        scene.Apply(st =>
+        {
+            st.Objects.Add(new StrokeAnnot { Points = { new Pt(1, 1), new Pt(9, 9) }, Color = "#FF0000", Width = 3 });
+            st.Objects.Add(new TextAnnot { Text = "abc", FontSize = 26, Color = "#FF0000" });
+        });
+        s.Track(scene);
+        return s;
+    }
+
+    [Theory]
+    [InlineData("\"text\": \"abc\"", "\"text\": null")]
+    [InlineData("\"fontSize\": 26", "\"fontSize\": -1")]
+    [InlineData("\"fontSize\": 26", "\"fontSize\": 1e308")]
+    [InlineData("\"points\": [", "\"points\": null, \"x\": [")]
+    public void One_broken_annotation_does_not_stop_the_whole_export(string from, string to) => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var s = Project(d.Path);
+        var json = File.ReadAllText(SceneFile(s));
+        Assert.Contains(from, json);
+        File.WriteAllText(SceneFile(s), json.Replace(from, to));
+        var scenes = LectureSession.Open(s.Folder).Scenes.Select(Exporter.Snapshot).ToList();
+        Assert.Equal(1, Exporter.ExportStudent("n", scenes, Path.Combine(d.Path, "out"), true, true).Scenes);
+    });
+
+    [Fact]
+    public void Scene_id_from_a_file_cannot_name_another_folder() => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var s = Project(d.Path);
+        File.WriteAllText(SceneFile(s), File.ReadAllText(SceneFile(s)).Replace(s.Scenes[0].Id, @"x\\..\\..\\..\\..\\outside"));
+        var received = LectureSession.Open(s.Folder).Scenes.Single();
+        var mine = LectureSession.Create(d.Path, "mine");
+        mine.Add(received);
+        Assert.Equal(Path.Combine(mine.Folder, "scenes"), Path.GetDirectoryName(Path.GetFullPath(received.ProjectFolder!)));
+    });
 }
