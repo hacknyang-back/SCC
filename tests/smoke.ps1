@@ -48,7 +48,7 @@ if (Test-Path $data) { Remove-Item -Recurse -Force $data }
 
 Expand-Archive $Zip $work
 $exe = Join-Path $work 'HackNyang.SCC.exe'
-foreach ($f in 'HackNyang.SCC.exe', 'README.md', 'CHANGELOG.md') { if (-not (Test-Path (Join-Path $work $f))) { throw "ZIP 에 $f 가 없습니다." } }
+foreach ($f in 'HackNyang.SCC.exe', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY.txt') { if (-not (Test-Path (Join-Path $work $f))) { throw "ZIP 에 $f 가 없습니다." } }
 if ($Sums) {
     foreach ($line in Get-Content $Sums) {
         if (-not $line.Trim()) { continue }

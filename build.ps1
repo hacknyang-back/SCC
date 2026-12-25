@@ -45,8 +45,7 @@ New-Item -ItemType Directory -Force $outDir | Out-Null
 $stage = Join-Path $outDir 'stage'
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item $exe $stage
-Copy-Item (Join-Path $root 'README.md') $stage
-Copy-Item (Join-Path $root 'CHANGELOG.md') $stage
+foreach ($f in 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY.txt') { Copy-Item (Join-Path $root $f) $stage }
 
 $zipName = "HackNyang.SCC-$version-win-x64.zip"
 $zip = Join-Path $outDir $zipName

@@ -1,0 +1,7 @@
+HackNyang SCC (Screen Capture Center)
+Copyright 2026 HackNyang
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The released program includes the .NET Runtime and the Windows Desktop Runtime,
+which keep their own licenses. See THIRD-PARTY.txt.

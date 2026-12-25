@@ -153,3 +153,10 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 `dotnet test tests\HackNyang.SCC.GuiTests`는 앱을 실제로 띄워 마우스와 키보드를 움직이는 시험입니다. 도는 동안 PC를 만지지 마세요. 설정은 시험용 폴더를 따로 씁니다.
 `v<버전>` 태그를 올리면 GitHub Actions가 시험, 빌드, 배포 ZIP 실행 시험을 모두 통과한 경우에만 릴리스를 만들고, 공개된 파일을 다시 받아 실행해 봅니다. 저장소에 쓰는 권한은 만들어진 파일을 올리는 작업에만 있고, 그 작업은 저장소의 코드를 돌리지 않습니다.
+
+## 라이선스
+
+[Apache License 2.0](LICENSE)입니다. 누구나 무료로 쓰고, 고치고, 나눠 줄 수 있습니다. 나눠 줄 때는 `LICENSE`와 [NOTICE](NOTICE)를 함께 넣고, 고친 파일에는 고쳤다고 적어 주세요.
+EXE에 들어 있는 .NET 런타임은 자기 라이선스를 그대로 따릅니다. 그 글은 [THIRD-PARTY.txt](THIRD-PARTY.txt)에 있습니다.
+
+Copyright 2026 HackNyang
