@@ -8,15 +8,17 @@ on:
 permissions:
   contents: read
 
+# 저장소에 쓸 수 있는 권한은 publish 에만 준다. 그 작업은 저장소의 코드도 시험 도구도 돌리지 않고,
+# build 가 만든 파일을 확인해 올리기만 한다. 액션은 태그가 아니라 커밋으로 고정한다(태그는 나중에 옮겨질 수 있다).
 jobs:
-  publish:
+  build:
     runs-on: windows-latest
     timeout-minutes: 45
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
       - name: 태그와 버전 확인
@@ -38,24 +40,51 @@ jobs:
         run: |
           $dir = 'artifacts/${{ steps.v.outputs.version }}'
           ./tests/smoke.ps1 -Zip "$dir/HackNyang.SCC-${{ steps.v.outputs.version }}-win-x64.zip" -Sums "$dir/SHA256SUMS.txt"
-      - name: 정식 릴리스
+          ./tests/smoke.ps1 -Zip "$dir/HackNyang.SCC-${{ steps.v.outputs.version }}-win-x64.zip" -Planted
+      - name: 올릴 파일 모으기
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           $v = '${{ steps.v.outputs.version }}'; $dir = "artifacts/$v"
           $tick = '```'
           $notes = (Get-Content "docs/releases/$v.md" -Raw).TrimEnd() + "`n`n## SHA-256`n`n$tick`n" + (Get-Content "$dir/SHA256SUMS.txt" -Raw).Trim() + "`n$tick`n"
-          Set-Content notes.md $notes -Encoding utf8NoBOM
-          gh release create "v$v" "$dir/HackNyang.SCC-$v-win-x64.zip" "$dir/SHA256SUMS.txt" --repo $env:GITHUB_REPOSITORY --verify-tag --latest --title "HackNyang SCC $v" --notes-file notes.md
-          if ($LASTEXITCODE -ne 0) { throw '릴리스를 만들지 못했습니다.' }
+          New-Item -ItemType Directory out | Out-Null
+          Set-Content out/notes.md $notes -Encoding utf8NoBOM
+          Copy-Item "$dir/HackNyang.SCC-$v-win-x64.zip", "$dir/SHA256SUMS.txt" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out
+      - name: 정식 릴리스
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          v="${GITHUB_REF_NAME#v}"; zip="HackNyang.SCC-$v-win-x64.zip"
+          tr -d '\r' < SHA256SUMS.txt | grep -F "  $zip" | sha256sum --check --strict -
+          gh release create "v$v" "$zip" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "HackNyang SCC $v" --notes-file notes.md
 
   verify:
     needs: publish
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: 공개된 파일을 다시 받아 실행
         shell: pwsh
         run: |
