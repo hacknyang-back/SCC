@@ -15,11 +15,12 @@ namespace HackNyang.SCC.Core;
 /// </summary>
 internal static class SystemFiles
 {
-    public static string Explorer { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+    public static string Explorer => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
 
-    /// <summary>WPF 가 DLL 을 싣기 전에, Main 의 맨 앞에서 한 번 부른다.</summary>
+    /// <summary>다른 코드가 DLL 을 찾기 전에, Main 의 맨 앞에서 한 번 부른다.</summary>
     public static void PreferSystem32()
     {
+        CoreLibraries.LoadFromSystem32();
         NativeMethods.SetDefaultDllDirectories(NativeMethods.LOAD_LIBRARY_SEARCH_SYSTEM32 | NativeMethods.LOAD_LIBRARY_SEARCH_USER_DIRS);
         AppDomain.CurrentDomain.AssemblyLoad += (_, e) => Guard(e.LoadedAssembly);
         foreach (var a in AppDomain.CurrentDomain.GetAssemblies()) Guard(a);
@@ -35,5 +36,43 @@ internal static class SystemFiles
                 NativeLibrary.TryLoad(name, asm, DllImportSearchPath.System32, out var h) ? h : IntPtr.Zero); // 없으면 원래 순서로 찾는다
         }
         catch (InvalidOperationException) { } // 이미 등록된 조립품. 이 때문에 앱이 켜지지 못하면 안 된다
+    }
+
+    /// <summary>
+    /// .NET 의 CoreLib 이 이름만으로 찾는 Windows DLL. .NET 은 이름으로 한 번 찾은 DLL 을 기억해 두고 모든 조립품에 돌려주므로,
+    /// Windows 것을 먼저 기억시키면 CoreLib 도 그것을 쓴다. 불러야 기억하기 때문에, 아무 일도 하지 않는 값으로 한 번씩 부른다.
+    /// 기억은 글자까지 같은 이름으로 하므로 CoreLib 이 쓰는 대소문자를 그대로 적는다(SafetyTests 가 빠진 이름이 없는지 본다).
+    /// </summary>
+    internal static class CoreLibraries
+    {
+        public static void LoadFromSystem32()
+        {
+            uint none = 0;
+            GetCurrentProcessId();
+            RtlNtStatusToDosError(0);
+            free(0);
+            RegCloseKey(0);
+            GetProcessWindowStation();
+            CoTaskMemFree(0);
+            SysFreeString(0);
+            IsUserAnAdmin();
+            BCryptGetFipsAlgorithmMode(out _);
+            CertFreeCertificateContext(0);
+            GetUserNameExW(0, 0, ref none);
+            IdnToAscii(0, 0, 0, 0, 0);
+        }
+
+        [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
+        [DllImport("ntdll.dll")] private static extern uint RtlNtStatusToDosError(uint status);
+        [DllImport("ucrtbase.dll")] private static extern void free(nint memory);
+        [DllImport("advapi32.dll")] private static extern int RegCloseKey(nint key);
+        [DllImport("user32.dll")] private static extern nint GetProcessWindowStation();
+        [DllImport("ole32.dll")] private static extern void CoTaskMemFree(nint memory);
+        [DllImport("oleaut32.dll")] private static extern void SysFreeString(nint text);
+        [DllImport("shell32.dll")] private static extern int IsUserAnAdmin();
+        [DllImport("BCrypt.dll")] private static extern int BCryptGetFipsAlgorithmMode(out byte enabled);
+        [DllImport("crypt32.dll")] private static extern int CertFreeCertificateContext(nint context);
+        [DllImport("secur32.dll")] private static extern byte GetUserNameExW(int format, nint name, ref uint size);
+        [DllImport("Normaliz.dll")] private static extern int IdnToAscii(uint flags, nint text, int length, nint ascii, int size);
     }
 }

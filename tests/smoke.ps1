@@ -70,7 +70,14 @@ if ($Planted) {
     # 시험용 DLL 이 정말 표시를 남기는지 먼저 본다. 남기지 못하면 아래 시험은 언제나 통과해 버린다.
     if ([SmokeWin]::LoadLibraryW($dll) -eq [IntPtr]::Zero -or -not (Test-Path $marker)) { throw '시험용 DLL 이 표시를 남기지 않습니다.' }
     Remove-Item $marker
-    $names = 'advapi32 comctl32 comdlg32 crypt32 cryptbase d3d9 dwmapi dwrite dxcore gdi32 imm32 kernel32 msctf oleaut32 powrprof profapi propsys shcore shell32 shlwapi urlmon uxtheme version windowscodecs winmm winsta wtsapi32' -split ' '
+    $names = @(
+        # .NET 의 CoreLib 이 이름만으로 찾는 것
+        'advapi32 bcrypt crypt32 kernel32 normaliz ntdll ole32 oleaut32 secur32 shell32 ucrtbase user32'
+        # SCC, WPF, Windows Forms 와 그것들이 부르는 것
+        'comctl32 comdlg32 cryptbase d3d9 dwmapi dwrite dxcore gdi32 imm32 msctf powrprof profapi propsys shcore shlwapi urlmon uxtheme version windowscodecs winmm winsta wtsapi32'
+        'bcryptprimitives cfgmgr32 clbcatq combase cryptsp iphlpapi kernelbase msvcrt ncrypt rpcrt4 sechost sspicli userenv win32u wintrust wldp ws2_32'
+        # .NET 실행 환경이 찾을 수 있는 것
+        'clrjit coreclr hostfxr hostpolicy icu icuuc mscoree System.Globalization.Native') -split ' '
     foreach ($n in $names) { Copy-Item $dll (Join-Path $work "$n.dll") }
     Write-Host "  OK  시험용 DLL $($names.Count)개를 EXE 옆에 놓음"
 }

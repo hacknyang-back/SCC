@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Windows;
 using HackNyang.SCC.Core;
@@ -32,10 +33,8 @@ public static class Program
         ["exit"] = c => c.Exit(),
     };
 
-    [STAThread]
-    public static int Main(string[] args)
+    public static int Run(string[] args)
     {
-        SystemFiles.PreferSystem32();
         if (args.Length == 2 && args[0] == "--export-icon")
         {
             IconExport.Write(args[1]);
@@ -117,4 +116,21 @@ public static class Program
         foreach (var s in signals) s.Dispose();
         return code;
     }
+}
+
+/// <summary>
+/// .NET 은 메서드에 들어갈 때 그 안에서 쓰는 클래스의 static 값을 먼저 채운다. 그 일이 DLL 을 찾기도 하므로,
+/// Main 에는 다른 것을 두지 않고 System32 를 먼저 보게 한 다음에 앱으로 들어간다.
+/// </summary>
+internal static class EntryPoint
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        SystemFiles.PreferSystem32();
+        return Start(args);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Start(string[] args) => Program.Run(args);
 }

@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Windows.Media;
 using HackNyang.SCC.Annotation;
@@ -86,6 +88,25 @@ public class SystemFilesTests
     [Fact]
     public void Own_native_calls_look_only_in_system32() =>
         Assert.Equal(DllImportSearchPath.System32, typeof(AppInfo).Assembly.GetCustomAttribute<DefaultDllImportSearchPathsAttribute>()?.Paths);
+
+    /// <summary>.NET 을 올렸을 때 CoreLib 이 새 DLL 을 쓰기 시작하면 여기서 드러난다.</summary>
+    [Fact]
+    public void Every_windows_dll_that_corelib_uses_is_loaded_from_system32_first()
+    {
+        using var pe = new PEReader(File.OpenRead(typeof(object).Assembly.Location));
+        var md = pe.GetMetadataReader();
+        var used = md.MethodDefinitions.Select(h => md.GetMethodDefinition(h).GetImport()).Where(i => !i.Module.IsNil)
+            .Select(i => md.GetString(md.GetModuleReference(i.Module).Name)).Distinct()
+            .Except(new[] { "QCall", "hostpolicy", "System.Globalization.Native" }); // .NET 안에 들어 있어 파일로 찾지 않는다
+
+        var first = typeof(SystemFiles.CoreLibraries).GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
+            .Select(m => m.GetCustomAttribute<DllImportAttribute>()?.Value).OfType<string>();
+
+        Assert.Empty(used.Except(first)); // 대소문자까지 같아야 한다
+    }
+
+    [Fact]
+    public void Loading_the_windows_dlls_first_does_nothing_else() => SystemFiles.CoreLibraries.LoadFromSystem32();
 }
 
 /// <summary>남에게 받았거나 일부가 망가진 강의 프로젝트.</summary>
