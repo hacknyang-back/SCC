@@ -41,6 +41,8 @@ jobs:
           $dir = 'artifacts/${{ steps.v.outputs.version }}'
           ./tests/smoke.ps1 -Zip "$dir/HackNyang.SCC-${{ steps.v.outputs.version }}-win-x64.zip" -Sums "$dir/SHA256SUMS.txt"
           ./tests/smoke.ps1 -Zip "$dir/HackNyang.SCC-${{ steps.v.outputs.version }}-win-x64.zip" -Planted
+          $old = ./tests/old-release.ps1 -To old
+          ./tests/upgrade.ps1 -Old $old -Zip "$dir/HackNyang.SCC-${{ steps.v.outputs.version }}-win-x64.zip"
       - name: 올릴 파일 모으기
         shell: pwsh
         run: |

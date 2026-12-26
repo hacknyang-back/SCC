@@ -20,13 +20,20 @@ internal static class SafeFile
                 write(fs);
                 fs.Flush(true); // 이름부터 바뀌고 내용은 아직 메모리에만 있는 순간에 전원이 나가면 빈 파일이 남는다
             }
-            File.Move(tmp, path, true);
+            Swap(tmp, path);
         }
         catch
         {
-            try { File.Delete(tmp); } catch { }
+            try { if (File.Exists(path)) File.Delete(tmp); } catch { } // 앞의 파일이 사라졌다면 방금 쓴 것이 하나뿐인 사본이다
             throw;
         }
+    }
+
+    /// <summary>동기화나 백신이 앞의 파일을 읽고 있으면 이름 바꾸기는 거절되지만, 느린 대신 바꿔치기는 된다.</summary>
+    private static void Swap(string tmp, string path)
+    {
+        try { File.Move(tmp, path, true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && File.Exists(path)) { File.Replace(tmp, path, null); }
     }
 
     public static void WriteText(string path, string content) => Write(path, s => s.Write(new UTF8Encoding(false).GetBytes(content)));

@@ -98,7 +98,8 @@ public sealed class LectureSession
 
     public void SaveScene(Scene scene)
     {
-        if (ReadOnly || scene.ProjectFolder == null) return;
+        RefuseIfNewer();
+        if (scene.ProjectFolder == null) return;
         try
         {
             if (_listChanged) SaveProject();
@@ -107,9 +108,15 @@ public sealed class LectureSession
         catch (Exception ex) { Log.Error("장면 저장 실패", ex); throw; }
     }
 
+    /// <summary>쓰지 않고 조용히 돌아가면 부른 쪽이 저장됐다고 알린다.</summary>
+    private void RefuseIfNewer()
+    {
+        if (ReadOnly) throw new IOException("더 새 버전의 SCC가 만든 강의라 이 버전에서는 고쳐 저장하지 않습니다.");
+    }
+
     public void Reorder(IList<Scene> ordered)
     {
-        if (ReadOnly) return;
+        RefuseIfNewer();
         Scenes.Clear();
         Scenes.AddRange(ordered);
         // 열지 못한 장면은 화면에 없으므로 원래 자리에 그대로 둔다.

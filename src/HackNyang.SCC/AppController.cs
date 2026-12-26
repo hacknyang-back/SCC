@@ -61,7 +61,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         Store.Changed += _ => { _settingsFailed = false; ApplyRecallLimits(); };
         Store.SaveFailed += reason =>
         {
-            if (_settingsFailed || _settingsWindow != null) return; // 설정 창은 스스로 보여 준다
+            if (_settingsFailed) return;
             _settingsFailed = true;
             _tray?.Balloon("설정을 저장하지 못했습니다", reason + "\n바꾼 설정은 SCC 를 끌 때까지만 쓰입니다.", warning: true);
         };
@@ -79,6 +79,8 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
                 $"손상된 settings.json 을 보존하고 기본값으로 시작했습니다.\n보존 파일: {Path.GetFileName(Store.RecoveredCorruptCopy)}", warning: true);
         else if (Store.ReadOnlyNewerSchema)
             _tray.Balloon("설정을 읽기 전용으로 열었습니다", "더 새 버전의 SCC 가 만든 설정이라 이 버전에서는 저장하지 않습니다.", warning: true);
+        else if (Store.LastSaveError != null)
+            _tray.Balloon("설정을 저장하지 못했습니다", Store.LastSaveError, warning: true);
 
         if (Settings.General.LaunchAtLogin) AutoStart.Refresh();
         if (Settings.Session.StartOnLaunch) StartSession();
@@ -607,6 +609,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         {
             Log.Error("세션 시작 실패", ex);
             Session = null;
+            UpdateTrayTip();
             if (OverlayOpen) _tray?.Balloon("세션을 시작하지 못했습니다", ex.Message, warning: true); // 확인 창을 띄우면 판서 화면까지 잠긴다
             else SccDialog.Show("세션을 시작하지 못했습니다", ex.Message, new[] { "확인" });
         }

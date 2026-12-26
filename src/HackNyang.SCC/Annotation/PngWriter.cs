@@ -35,6 +35,8 @@ internal static class PngWriter
         BinaryPrimitives.WriteInt32BigEndian(head.AsSpan(4), h);
         head[8] = 8; head[9] = 2; // 8비트 RGB
         Chunk(to, "IHDR"u8, head);
+        Chunk(to, "sRGB"u8, [0]);
+        Chunk(to, "pHYs"u8, [0, 0, 0x0E, 0xC4, 0, 0, 0x0E, 0xC4, 1]); // 1미터에 3780점 = 96 DPI. 문서에 붙였을 때의 크기가 된다
         uint adler = 1;
         for (int i = 0; i < count; i++)
         {

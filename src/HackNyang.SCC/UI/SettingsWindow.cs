@@ -124,10 +124,11 @@ public sealed class SettingsWindow : Window
         _saveTimer.Stop(); _saveTimer.Start();
     }
 
-    private void DoSave()
+    private bool DoSave()
     {
-        if (_app.Store.Save()) _saveState.Text = $"저장됨 · {DateTime.Now:HH:mm:ss}";
-        else _saveState.Text = "저장 안 됨: " + _app.Store.LastSaveError;
+        bool saved = _app.Store.Save();
+        _saveState.Text = saved ? $"저장됨 · {DateTime.Now:HH:mm:ss}" : "저장 안 됨: " + _app.Store.LastSaveError;
+        return saved;
     }
 
     private static StackPanel Page(string title, string? sub)
@@ -496,12 +497,13 @@ public sealed class SettingsWindow : Window
     private void ResetDefaults()
     {
         if (SccDialog.Show("기본값으로 되돌릴까요?", "모든 설정을 처음 값으로 바꿉니다. 지금 설정은 settings.before-reset 파일로 따로 보관합니다.", new[] { "되돌리기", "취소" }, 0, warning: true) != 0) return;
-        try { _app.Store.Export(FileNaming.Unique(Path.Combine(_app.Store.Folder, $"settings.before-reset-{DateTime.Now:yyyyMMdd-HHmmss}.json"))); } catch { }
+        try { _app.Store.Export(FileNaming.Unique(Path.Combine(_app.Store.Folder, $"settings.before-reset-{DateTime.Now:yyyyMMdd-HHmmss}.json"))); }
+        catch (Exception ex) { _saveState.Text = "되돌리지 않음. 지금 설정을 보관하지 못했습니다: " + ex.Message; return; }
         var fresh = new AppSettings { General = { FirstRunDone = true } };
         ReplaceSettings(fresh);
     }
 
-    private void ReplaceSettings(AppSettings next)
+    private bool ReplaceSettings(AppSettings next)
     {
         var s = S;
         // 참조를 유지한 채 값을 통째로 교체(열린 판서 창이 같은 객체를 본다).
@@ -511,9 +513,10 @@ public sealed class SettingsWindow : Window
         s.General.LaunchAtLogin = next.General.LaunchAtLogin;
         AutoStart.Set(s.General.LaunchAtLogin);
         ThemeManager.Apply(Application.Current, s.Appearance.Theme);
-        DoSave();
+        bool saved = DoSave();
         _app.RegisterGlobalHotkeys(showProblems: false);
         ShowPage(_current);
+        return saved;
     }
 
     private void ExportSettings()
@@ -545,10 +548,9 @@ public sealed class SettingsWindow : Window
                 if (r is not (0 or 1)) return;
                 if (r == 0) imported = ImportReview.KeepLocal(S, imported);
             }
-            try { _app.Store.Export(FileNaming.Unique(Path.Combine(_app.Store.Folder, $"settings.before-import-{DateTime.Now:yyyyMMdd-HHmmss}.json"))); } catch { }
+            _app.Store.Export(FileNaming.Unique(Path.Combine(_app.Store.Folder, $"settings.before-import-{DateTime.Now:yyyyMMdd-HHmmss}.json"))); // 보관하지 못하면 가져오지 않는다
             imported.General.FirstRunDone = true;
-            ReplaceSettings(imported);
-            _saveState.Text = "가져왔습니다. 이전 설정은 settings.before-import 로 보관.";
+            if (ReplaceSettings(imported)) _saveState.Text = "가져왔습니다. 이전 설정은 settings.before-import 로 보관.";
         }
         catch (Exception ex)
         {

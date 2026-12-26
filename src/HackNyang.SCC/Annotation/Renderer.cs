@@ -17,7 +17,7 @@ public static class Renderer
 {
     private static readonly Dictionary<string, SolidColorBrush> Brushes = new();
     // 약한 표: 모자이크를 쓴 화면 원본이 캐시 때문에 메모리에 남지 않게 한다.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BitmapSource, Dictionary<(Int32Rect, double), BitmapSource>> MosaicCache = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BitmapSource, Dictionary<(Int32Rect, double, string), BitmapSource>> MosaicCache = new();
     private static readonly CultureInfo Ko = new("ko-KR");
 
     public static SolidColorBrush Brush(string hex, double opacity = 1)
@@ -48,7 +48,7 @@ public static class Renderer
     public static void RenderScene(DrawingContext dc, BitmapSource image, SceneState state, int maxVisibleAnnots = int.MaxValue, Func<Annot, bool>? skip = null)
     {
         dc.DrawImage(image, new Rect(0, 0, image.PixelWidth, image.PixelHeight));
-        foreach (var m in Masks(state.Objects)) DrawMask(dc, image, m);
+        foreach (var m in Masks(state.Objects)) DrawMask(dc, image, m, state.Objects);
         RenderOver(dc, new Rect(0, 0, image.PixelWidth, image.PixelHeight), state, maxVisibleAnnots, skip);
     }
 
@@ -69,7 +69,8 @@ public static class Renderer
         DrawShades(dc, full, state.Objects.Where(o => o.IsShade).ToList());
     }
 
-    public static void DrawMask(DrawingContext dc, BitmapSource image, Annot m)
+    /// <param name="all">같은 장면의 모든 판서. 모자이크가 가린 곳의 색을 섞지 않으려면 무엇이 가려졌는지 알아야 한다.</param>
+    public static void DrawMask(DrawingContext dc, BitmapSource image, Annot m, IEnumerable<Annot> all)
     {
         switch (m)
         {
@@ -80,7 +81,7 @@ public static class Renderer
             case MosaicAnnot mo:
                 var area = CoverRect(mo.Rect, image);
                 if (!area.HasArea) break;
-                dc.DrawImage(Mosaic(image, area, mo.Block), new Rect(area.X, area.Y, area.Width, area.Height));
+                dc.DrawImage(Mosaic(image, area, mo.Block, all.OfType<RedactAnnot>()), new Rect(area.X, area.Y, area.Width, area.Height));
                 break;
         }
     }
@@ -88,6 +89,7 @@ public static class Renderer
     /// <summary>가리기가 덮는 픽셀. 조금이라도 걸친 픽셀은 통째로 덮어 가장자리에 원본이 비치지 않게 한다.</summary>
     public static Int32Rect CoverRect(RectD r, BitmapSource image)
     {
+        if (!double.IsFinite(r.X + r.Y + r.W + r.H)) return new Int32Rect(0, 0, image.PixelWidth, image.PixelHeight); // 자리를 알 수 없으면 모두 덮는다
         var c = Clip(r, image);
         if (c.W <= 0 || c.H <= 0) return Int32Rect.Empty;
         int x = (int)Math.Floor(c.X), y = (int)Math.Floor(c.Y);
@@ -97,9 +99,11 @@ public static class Renderer
     public static RectD Clip(RectD r, BitmapSource image) => r.Intersect(new RectD(0, 0, image.PixelWidth, image.PixelHeight));
 
     /// <summary>블록 평균 모자이크. 결과 픽셀은 원본과 다르지만 완전한 정보 제거를 보장하지 않는다.</summary>
-    public static BitmapSource Mosaic(BitmapSource image, Int32Rect r, double block)
+    /// <param name="hidden">가린 곳. 걸친 칸의 평균에 가려진 원본의 색이 섞이지 않게 먼저 칠하고 나서 평균을 낸다.</param>
+    public static unsafe BitmapSource Mosaic(BitmapSource image, Int32Rect r, double block, IEnumerable<RedactAnnot>? hidden = null)
     {
-        var key = (r, block);
+        var covers = (hidden ?? []).Select(h => (Area: Overlap(CoverRect(h.Rect, image), r), Color: Brush(ColorUtil.Opaque(h.Color)).Color)).Where(h => h.Area.HasArea).ToList();
+        var key = (r, block, string.Join('|', covers));
         var cache = MosaicCache.GetOrCreateValue(image);
         lock (cache) if (cache.TryGetValue(key, out var cached)) return cached;
         int w = r.Width, h = r.Height;
@@ -108,6 +112,7 @@ public static class Renderer
         var src = image.Format == PixelFormats.Bgra32 || image.Format == PixelFormats.Pbgra32 || image.Format == PixelFormats.Bgr32
             ? image : new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
         src.CopyPixels(r, buf, stride, 0);
+        fixed (byte* px = buf) foreach (var (area, color) in covers) Fill(px, stride, r, area, color);
         int b = (int)Math.Clamp(Math.Round(block), 2, 4096);
         // 나누고 남은 줄은 마지막 칸에 합친다. 한두 줄짜리 칸은 평균 낼 이웃이 적어 원본이 거의 그대로 보인다.
         int cols = Math.Max(1, w / b), rows = Math.Max(1, h / b);
@@ -336,7 +341,7 @@ public static class Renderer
         try
         {
             image.CopyPixels(part, (IntPtr)px, size, stride);
-            foreach (var m in Masks(state.Objects)) CoverPixels(px, stride, part, image, m);
+            foreach (var m in Masks(state.Objects)) CoverPixels(px, stride, part, image, m, state.Objects);
             DrawOver(px, stride, part, image, state, maxVisibleAnnots);
             return PixelTools.FromMemory((IntPtr)px, part.Width, part.Height);
         }
@@ -344,20 +349,29 @@ public static class Renderer
     }
 
     /// <summary>DrawMask 와 같은 자리를 같은 색으로, 픽셀에 바로 쓴다.</summary>
-    private static unsafe void CoverPixels(byte* px, int stride, Int32Rect part, BitmapSource image, Annot m)
+    private static unsafe void CoverPixels(byte* px, int stride, Int32Rect part, BitmapSource image, Annot m, IEnumerable<Annot> all)
     {
         var area = m is BoxAnnot box ? CoverRect(box.Rect, image) : Int32Rect.Empty;
-        int l = Math.Max(area.X, part.X), t = Math.Max(area.Y, part.Y), r = Math.Min(area.X + area.Width, part.X + part.Width), b = Math.Min(area.Y + area.Height, part.Y + part.Height);
-        if (r <= l || b <= t) return;
-        var at = px + (long)(t - part.Y) * stride + (l - part.X) * 4;
+        var o = Overlap(area, part);
+        if (!o.HasArea) return;
         if (m is MosaicAnnot mo)
-            Mosaic(image, area, mo.Block).CopyPixels(new Int32Rect(l - area.X, t - area.Y, r - l, b - t), (IntPtr)at, checked((b - t - 1) * stride + (r - l) * 4), stride);
-        else
-        {
-            var c = Brush(ColorUtil.Opaque(m.Color)).Color;
-            uint fill = 0xFF000000u | (uint)c.R << 16 | (uint)c.G << 8 | c.B;
-            for (int y = t; y < b; y++, at += stride) new Span<uint>(at, r - l).Fill(fill);
-        }
+            Mosaic(image, area, mo.Block, all.OfType<RedactAnnot>()).CopyPixels(new Int32Rect(o.X - area.X, o.Y - area.Y, o.Width, o.Height),
+                (IntPtr)(px + (long)(o.Y - part.Y) * stride + (o.X - part.X) * 4), checked((o.Height - 1) * stride + o.Width * 4), stride);
+        else Fill(px, stride, part, o, Brush(ColorUtil.Opaque(m.Color)).Color);
+    }
+
+    private static Int32Rect Overlap(Int32Rect a, Int32Rect b)
+    {
+        int l = Math.Max(a.X, b.X), t = Math.Max(a.Y, b.Y), r = Math.Min(a.X + a.Width, b.X + b.Width), e = Math.Min(a.Y + a.Height, b.Y + b.Height);
+        return r <= l || e <= t ? Int32Rect.Empty : new Int32Rect(l, t, r - l, e - t);
+    }
+
+    /// <summary>part 를 담은 픽셀에서 area 를 한 색으로 칠한다. area 는 part 안에 있어야 한다.</summary>
+    private static unsafe void Fill(byte* px, int stride, Int32Rect part, Int32Rect area, Color c)
+    {
+        uint fill = 0xFF000000u | (uint)c.R << 16 | (uint)c.G << 8 | c.B;
+        var at = px + (long)(area.Y - part.Y) * stride + (area.X - part.X) * 4;
+        for (int y = 0; y < area.Height; y++, at += stride) new Span<uint>(at, area.Width).Fill(fill);
     }
 
     /// <summary>판서와 그림자를 투명한 바탕에 그려 픽셀 위에 얹는다. 그린 것이 있는 자리만 그린다.</summary>
