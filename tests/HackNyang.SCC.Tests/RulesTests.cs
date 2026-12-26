@@ -263,6 +263,31 @@ public class SaveRules
         Assert.Equal("강의", opened.Doc.Name);
     });
 
+    /// <summary>내보내다 실패하면 반쯤 만든 폴더를 완성본처럼 남기지 않는다.</summary>
+    [Fact]
+    public void Failed_export_leaves_no_half_made_folder() => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var s = LectureSession.Create(d.Path, "강의");
+        foreach (var t in new[] { "a", "b" }) s.Track(new Scene { Image = Pic(Colors.White), Title = t });
+        var opened = LectureSession.Open(s.Folder);
+        File.Delete(Path.Combine(s.Scenes[1].ProjectFolder!, "original.png"));
+        var target = Path.Combine(d.Path, "교재");
+        Assert.ThrowsAny<Exception>(() => Exporter.ExportStudent("n", opened.Scenes, target, true, true));
+        Assert.False(Directory.Exists(target));
+    });
+
+    [Fact]
+    public void Settings_that_cannot_be_written_are_reported_once_per_failure()
+    {
+        using var d = new TempDir();
+        var store = new SettingsStore(d.Path); store.Load();
+        var said = new List<string>(); store.SaveFailed += said.Add;
+        using (File.Open(store.FilePath, FileMode.Open, FileAccess.Read, FileShare.None)) Assert.False(store.Save());
+        Assert.Single(said);
+        Assert.True(store.Save()); Assert.Single(said);
+    }
+
     /// <summary>점 하나에 네 줄씩 쓰면 오래 그린 장면의 파일이 몇 MB 가 되고, 3초마다 그만큼 다시 쓴다.</summary>
     [Fact]
     public void Points_are_written_on_one_line_and_read_back() => Sta.Run(() =>

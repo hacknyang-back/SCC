@@ -70,8 +70,12 @@ public sealed class TrayIcon : IDisposable
         Shell_NotifyIcon(NIM_MODIFY, ref d);
     }
 
+    /// <summary>마지막으로 알린 제목(시험에서 정말 알렸는지 본다).</summary>
+    internal string? LastTitle { get; private set; }
+
     public void Balloon(string title, string text, bool warning = false)
     {
+        LastTitle = title;
         var d = Data(NIF_INFO);
         d.szInfoTitle = title.Length > 60 ? title[..60] : title;
         d.szInfo = text.Length > 250 ? text[..250] : text;

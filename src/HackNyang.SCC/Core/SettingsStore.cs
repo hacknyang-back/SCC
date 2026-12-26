@@ -40,6 +40,8 @@ public sealed class SettingsStore
     public string? LastSaveError { get; private set; }
 
     public event Action<AppSettings>? Changed;
+    /// <summary>저장하지 못했다. 이유를 함께 준다.</summary>
+    public event Action<string>? SaveFailed;
 
     public SettingsStore(string? folder = null)
     {
