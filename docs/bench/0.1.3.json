@@ -1,0 +1,161 @@
+{
+  "version": "0.1.3",
+  "date": "2026-12-27",
+  "os": "Microsoft Windows 10.0.26300",
+  "cpus": 16,
+  "metrics": [
+    {
+      "name": "freeze.new",
+      "label": "멈추기 준비, 4K 한 대",
+      "unit": "ms",
+      "median": 17.8306,
+      "min": 16.0535,
+      "max": 18.7614,
+      "runs": 9
+    },
+    {
+      "name": "freeze.wide",
+      "label": "멈추기 준비, 4K 두 대를 한 번에",
+      "unit": "ms",
+      "median": 35.624,
+      "min": 31.4896,
+      "max": 42.4551,
+      "runs": 9
+    },
+    {
+      "name": "freeze.same",
+      "label": "멈추기 준비, 방금 판서한 화면을 다시(4K)",
+      "unit": "ms",
+      "median": 82.3212,
+      "min": 70.1686,
+      "max": 94.4923,
+      "runs": 9
+    },
+    {
+      "name": "pen.move",
+      "label": "펜을 한 번 움직일 때(점 600개짜리 획)",
+      "unit": "ms",
+      "median": 0.04632066666666667,
+      "min": 0.019625833333333332,
+      "max": 0.052289666666666665,
+      "runs": 9
+    },
+    {
+      "name": "pen.up",
+      "label": "획을 마칠 때(앞서 그은 획 200개)",
+      "unit": "ms",
+      "median": 6.2089,
+      "min": 4.8345,
+      "max": 7.6742,
+      "runs": 9
+    },
+    {
+      "name": "undo",
+      "label": "실행 취소 한 번(앞서 그은 획 200개)",
+      "unit": "ms",
+      "median": 5.1693,
+      "min": 4.2622,
+      "max": 6.8076,
+      "runs": 9
+    },
+    {
+      "name": "mosaic",
+      "label": "모자이크 1200×700",
+      "unit": "ms",
+      "median": 5.8966,
+      "min": 5.3846,
+      "max": 6.4512,
+      "runs": 9
+    },
+    {
+      "name": "save.first",
+      "label": "장면을 처음 저장(4K 원본과 판서)",
+      "unit": "ms",
+      "median": 228.8023,
+      "min": 218.7206,
+      "max": 250.1849,
+      "runs": 9
+    },
+    {
+      "name": "save.again",
+      "label": "그린 것만 다시 저장(획 200개)",
+      "unit": "ms",
+      "median": 92.8695,
+      "min": 81.2876,
+      "max": 102.5214,
+      "runs": 9
+    },
+    {
+      "name": "save.png",
+      "label": "그림으로 저장(4K, 합치기부터 파일까지)",
+      "unit": "ms",
+      "median": 479.7535,
+      "min": 457.5733,
+      "max": 535.4604,
+      "runs": 9
+    },
+    {
+      "name": "copy",
+      "label": "복사할 그림 만들기(4K)",
+      "unit": "ms",
+      "median": 267.6003,
+      "min": 250.0425,
+      "max": 279.7507,
+      "runs": 9
+    },
+    {
+      "name": "settle",
+      "label": "쉬는 장면 줄이기(4K 한 장)",
+      "unit": "ms",
+      "median": 214.1366,
+      "min": 190.4801,
+      "max": 232.9531,
+      "runs": 9
+    },
+    {
+      "name": "reopen",
+      "label": "줄여 둔 장면 다시 열기(4K 한 장)",
+      "unit": "ms",
+      "median": 56.0162,
+      "min": 43.181,
+      "max": 78.3306,
+      "runs": 9
+    },
+    {
+      "name": "export",
+      "label": "학생용 내보내기(1080p 장면 10개)",
+      "unit": "ms",
+      "median": 10529.5938,
+      "min": 9948.7028,
+      "max": 12794.0601,
+      "runs": 9
+    },
+    {
+      "name": "mem.recall100",
+      "label": "장면 100개, 세션 없이(1080p)",
+      "unit": "MB",
+      "median": 101.3,
+      "min": 99.7,
+      "max": 102.5,
+      "runs": 5
+    },
+    {
+      "name": "mem.session100",
+      "label": "장면 100개, 세션에 저장한 뒤(1080p)",
+      "unit": "MB",
+      "median": 28.3,
+      "min": 27.6,
+      "max": 29.1,
+      "runs": 5
+    },
+    {
+      "name": "mem.strokes",
+      "label": "한 화면에 300획을 그은 뒤 늘어난 메모리",
+      "unit": "MB",
+      "median": 191.6,
+      "min": 190.7,
+      "max": 192,
+      "runs": 5
+    }
+  ]
+}

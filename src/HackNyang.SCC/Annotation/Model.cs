@@ -85,11 +85,12 @@ public abstract class Annot
 
 public sealed class StrokeAnnot : Annot
 {
+    /// <summary>다 그은 획의 점은 바꾸지 않고 통째로 갈아 끼운다. 그래서 실행 취소 기록의 사본들이 한 벌을 함께 쓴다.</summary>
     public List<Pt> Points { get; set; } = new();
     public bool Highlighter { get; set; }
     public double Opacity { get; set; } = 1;
     public override string KindLabel => Highlighter ? "형광펜" : "펜";
-    public override Annot Clone() => CopyBase(new StrokeAnnot { Points = new List<Pt>(Points), Highlighter = Highlighter, Opacity = Opacity });
+    public override Annot Clone() => CopyBase(new StrokeAnnot { Points = Points, Highlighter = Highlighter, Opacity = Opacity });
     public override RectD Bounds()
     {
         if (Points.Count == 0) return default;
@@ -98,7 +99,7 @@ public sealed class StrokeAnnot : Annot
     }
     public override void Move(double dx, double dy)
     {
-        for (int i = 0; i < Points.Count; i++) Points[i] = new Pt(Points[i].X + dx, Points[i].Y + dy);
+        Points = Points.ConvertAll(p => new Pt(p.X + dx, p.Y + dy));
     }
 }
 

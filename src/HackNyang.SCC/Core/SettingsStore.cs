@@ -172,13 +172,7 @@ public sealed class SettingsStore
         }
     }
 
-    public static void WriteAtomic(string path, string content)
-    {
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, content, new UTF8Encoding(false));
-        if (File.Exists(path)) File.Replace(tmp, path, null, true);
-        else File.Move(tmp, path);
-    }
+    public static void WriteAtomic(string path, string content) => SafeFile.WriteText(path, content);
 
     public static AppSettings Clone(AppSettings s) =>
         JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(s, JsonOptions), JsonOptions)!.Normalize();

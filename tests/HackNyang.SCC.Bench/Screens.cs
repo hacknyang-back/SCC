@@ -38,6 +38,23 @@ internal static class Screens
         return PixelTools.Copy(rtb);
     }
 
+    /// <summary>사진이나 영상이 화면을 채운 경우: 부드럽게 바뀌는 색에 약한 잔무늬.</summary>
+    public static BitmapSource Photo(int w, int h)
+    {
+        var rnd = new Random(5);
+        var px = new byte[w * h * 4];
+        for (int y = 0, i = 0; y < h; y++)
+            for (int x = 0; x < w; x++, i += 4)
+            {
+                double a = Math.Sin(x / 310.0) + Math.Cos(y / 170.0) + Math.Sin((x + y) / 97.0) * 0.4;
+                int n = rnd.Next(4);
+                px[i] = (byte)(120 + a * 40 + n); px[i + 1] = (byte)(110 + a * 45 + n); px[i + 2] = (byte)(130 - a * 38 + n); px[i + 3] = 255;
+            }
+        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, px, w * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
     /// <summary>손으로 그은 것 같은 획.</summary>
     public static StrokeAnnot Stroke(int seed, int points, int w, int h)
     {

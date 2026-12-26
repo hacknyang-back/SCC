@@ -45,7 +45,26 @@ public static class SceneSerializer
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         AllowTrailingCommas = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
+        Converters = { new PointsOnOneLine() },
     };
+
+    /// <summary>점은 한 획에 수백 개라 한 줄에 모아 쓴다. 읽는 법은 그대로여서 0.1 버전도 이 파일을 연다.</summary>
+    private sealed class PointsOnOneLine : JsonConverter<List<Pt>>
+    {
+        public override List<Pt>? Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => JsonSerializer.Deserialize<Pt[]>(ref reader, options)?.ToList();
+
+        public override void Write(Utf8JsonWriter writer, List<Pt> value, JsonSerializerOptions options)
+        {
+            using var line = new MemoryStream(value.Count * 48 + 2);
+            using (var w = new Utf8JsonWriter(line))
+            {
+                w.WriteStartArray();
+                foreach (var p in value) { w.WriteStartObject(); w.WriteNumber("x", p.X); w.WriteNumber("y", p.Y); w.WriteEndObject(); }
+                w.WriteEndArray();
+            }
+            writer.WriteRawValue(line.GetBuffer().AsSpan(0, (int)line.Length), skipInputValidation: true);
+        }
+    }
 
     public static SceneDocument ToDocument(Scene s) => new()
     {
@@ -99,18 +118,11 @@ public static class SceneSerializer
         State = new SceneState { Objects = Repair(d.Objects), Crop = d.Crop, NumberStart = d.NumberStart, NumberAfterId = d.NumberAfterId },
     };
 
+    /// <summary>불투명한 그림을 저장한다(투명한 곳은 남기지 않는다).</summary>
     public static void SavePng(BitmapSource bmp, string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var tmp = path + ".tmp";
-        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            var enc = new PngBitmapEncoder();
-            enc.Frames.Add(BitmapFrame.Create(bmp));
-            enc.Save(fs);
-        }
-        if (File.Exists(path)) File.Replace(tmp, path, null, true);
-        else File.Move(tmp, path);
+        SafeFile.Write(path, s => PngWriter.Write(s, bmp, together: true));
     }
 
     public static BitmapSource LoadPng(string path)

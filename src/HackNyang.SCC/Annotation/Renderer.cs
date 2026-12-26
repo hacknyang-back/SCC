@@ -47,9 +47,17 @@ public static class Renderer
     /// <summary>장면 전체: 원본 → 가리기(픽셀 확정) → 판서 → 시선 유도 그림자.</summary>
     public static void RenderScene(DrawingContext dc, BitmapSource image, SceneState state, int maxVisibleAnnots = int.MaxValue, Func<Annot, bool>? skip = null)
     {
-        var full = new Rect(0, 0, image.PixelWidth, image.PixelHeight);
-        dc.DrawImage(image, full);
-        foreach (var m in state.Objects.Where(o => o.IsMask)) DrawMask(dc, image, m);
+        dc.DrawImage(image, new Rect(0, 0, image.PixelWidth, image.PixelHeight));
+        foreach (var m in Masks(state.Objects)) DrawMask(dc, image, m);
+        RenderOver(dc, new Rect(0, 0, image.PixelWidth, image.PixelHeight), state, maxVisibleAnnots, skip);
+    }
+
+    /// <summary>가리기를 덮는 차례: 모자이크 먼저, 불투명 가리기는 언제나 그 위에. 모자이크는 원본에서 색을 가져오므로 나중에 덮으면 가린 색이 되살아난다.</summary>
+    public static IEnumerable<Annot> Masks(IEnumerable<Annot> objects) => objects.Where(o => o.IsMask).OrderBy(o => o is RedactAnnot);
+
+    /// <summary>원본과 가리기 위에 얹는 것: 판서 → 시선 유도 그림자.</summary>
+    private static void RenderOver(DrawingContext dc, Rect full, SceneState state, int maxVisibleAnnots, Func<Annot, bool>? skip)
+    {
         int n = 0;
         foreach (var a in state.Objects)
         {
@@ -100,11 +108,14 @@ public static class Renderer
         var src = image.Format == PixelFormats.Bgra32 || image.Format == PixelFormats.Pbgra32 || image.Format == PixelFormats.Bgr32
             ? image : new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
         src.CopyPixels(r, buf, stride, 0);
-        int b = Math.Max(2, (int)Math.Round(block));
-        for (int by = 0; by < h; by += b)
-            for (int bx = 0; bx < w; bx += b)
+        int b = (int)Math.Clamp(Math.Round(block), 2, 4096);
+        // 나누고 남은 줄은 마지막 칸에 합친다. 한두 줄짜리 칸은 평균 낼 이웃이 적어 원본이 거의 그대로 보인다.
+        int cols = Math.Max(1, w / b), rows = Math.Max(1, h / b);
+        for (int row = 0; row < rows; row++)
+            for (int col = 0; col < cols; col++)
             {
-                int bw = Math.Min(b, w - bx), bh = Math.Min(b, h - by);
+                int bx = col * b, by = row * b;
+                int bw = col == cols - 1 ? w - bx : b, bh = row == rows - 1 ? h - by : b;
                 long sb = 0, sg = 0, sr = 0; int cnt = bw * bh;
                 for (int y = by; y < by + bh; y++)
                     for (int x = bx; x < bx + bw; x++)
@@ -303,21 +314,78 @@ public static class Renderer
     /// 출력용 합성 이미지. 가리기는 픽셀로 확정되고 자르기가 적용된다.
     /// maxVisibleAnnots 로 순차 재생 프레임을 만든다(가리기는 항상 첫 프레임부터 적용).
     /// </summary>
-    public static BitmapSource Flatten(BitmapSource image, SceneState state, bool applyCrop = true, int maxVisibleAnnots = int.MaxValue, RectD? region = null)
+    public static unsafe BitmapSource Flatten(BitmapSource image, SceneState state, bool applyCrop = true, int maxVisibleAnnots = int.MaxValue, RectD? region = null)
     {
         var full = new Int32Rect(0, 0, image.PixelWidth, image.PixelHeight);
         var part = region is { } rg ? PixelRect(rg, image) : applyCrop && state.Crop is { } crop ? PixelRect(crop, image) : full;
-        // 필요한 부분만 그린다. 4K 화면에서 작은 영역을 복사할 때 전체 버퍼를 만들지 않는다.
+        // 원본 화면을 WPF 로 다시 그리면 4K 에서 0.2초가 든다. 원본 픽셀을 그대로 옮기고, 가린 곳을 픽셀로 덮고, 그린 것만 얹는다.
+        if (image.Format != PixelFormats.Bgra32 && image.Format != PixelFormats.Bgr32) image = PixelTools.Copy(image);
+        int stride = part.Width * 4, size = checked(stride * part.Height);
+        var px = (byte*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)size);
+        try
+        {
+            image.CopyPixels(part, (IntPtr)px, size, stride);
+            foreach (var m in Masks(state.Objects)) CoverPixels(px, stride, part, image, m);
+            DrawOver(px, stride, part, image, state, maxVisibleAnnots);
+            return PixelTools.FromMemory((IntPtr)px, part.Width, part.Height);
+        }
+        finally { System.Runtime.InteropServices.NativeMemory.Free(px); }
+    }
+
+    /// <summary>DrawMask 와 같은 자리를 같은 색으로, 픽셀에 바로 쓴다.</summary>
+    private static unsafe void CoverPixels(byte* px, int stride, Int32Rect part, BitmapSource image, Annot m)
+    {
+        var area = m is BoxAnnot box ? CoverRect(box.Rect, image) : Int32Rect.Empty;
+        int l = Math.Max(area.X, part.X), t = Math.Max(area.Y, part.Y), r = Math.Min(area.X + area.Width, part.X + part.Width), b = Math.Min(area.Y + area.Height, part.Y + part.Height);
+        if (r <= l || b <= t) return;
+        var at = px + (long)(t - part.Y) * stride + (l - part.X) * 4;
+        if (m is MosaicAnnot mo)
+            Mosaic(image, area, mo.Block).CopyPixels(new Int32Rect(l - area.X, t - area.Y, r - l, b - t), (IntPtr)at, checked((b - t - 1) * stride + (r - l) * 4), stride);
+        else
+        {
+            var c = Brush(ColorUtil.Opaque(m.Color)).Color;
+            uint fill = 0xFF000000u | (uint)c.R << 16 | (uint)c.G << 8 | c.B;
+            for (int y = t; y < b; y++, at += stride) new Span<uint>(at, r - l).Fill(fill);
+        }
+    }
+
+    /// <summary>판서와 그림자를 투명한 바탕에 그려 픽셀 위에 얹는다. 그린 것이 있는 자리만 그린다.</summary>
+    private static unsafe void DrawOver(byte* px, int stride, Int32Rect part, BitmapSource image, SceneState state, int maxVisibleAnnots)
+    {
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
-            if (part.X != 0 || part.Y != 0) dc.PushTransform(new TranslateTransform(-part.X, -part.Y));
-            RenderScene(dc, image, state, maxVisibleAnnots);
+            dc.PushTransform(new TranslateTransform(-part.X, -part.Y));
+            RenderOver(dc, new Rect(0, 0, image.PixelWidth, image.PixelHeight), state, maxVisibleAnnots, null);
         }
-        var rtb = new RenderTargetBitmap(part.Width, part.Height, 96, 96, PixelFormats.Pbgra32);
-        rtb.Render(visual);
-        // 불투명 Bgra32 로 정규화(클립보드·PNG 호환).
-        return PixelTools.Copy(rtb);
+        var drawn = visual.ContentBounds;
+        if (drawn.IsEmpty) return;
+        var all = new Rect(0, 0, part.Width, part.Height);
+        if (double.IsFinite(drawn.X + drawn.Y + drawn.Width + drawn.Height)) { drawn.Inflate(3, 3); drawn.Intersect(all); } else drawn = all;
+        if (drawn.IsEmpty) return;
+        int x = (int)drawn.X, y = (int)drawn.Y, w = Math.Min(part.Width, (int)Math.Ceiling(drawn.Right)) - x, h = Math.Min(part.Height, (int)Math.Ceiling(drawn.Bottom)) - y;
+        if (w <= 0 || h <= 0) return;
+        visual.Transform = new TranslateTransform(-x, -y);
+        var over = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        over.Render(visual);
+        var line = new uint[w];
+        for (int row = 0; row < h; row++)
+        {
+            over.CopyPixels(new Int32Rect(0, row, w, 1), line, w * 4, 0);
+            var at = px + (long)(row + y) * stride + x * 4;
+            foreach (uint o in line)
+            {
+                uint keep = 255 - (o >> 24);
+                if (keep == 0) *(uint*)at = o;
+                else if (keep < 255)
+                {
+                    at[0] = (byte)((byte)o + (at[0] * keep + 127) / 255);
+                    at[1] = (byte)((byte)(o >> 8) + (at[1] * keep + 127) / 255);
+                    at[2] = (byte)((byte)(o >> 16) + (at[2] * keep + 127) / 255);
+                }
+                at += 4;
+            }
+        }
     }
 
     private static Int32Rect PixelRect(RectD r, BitmapSource image)

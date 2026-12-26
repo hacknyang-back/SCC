@@ -20,14 +20,18 @@ public sealed class RecallStore
     public IReadOnlyList<Scene> Scenes => _scenes;
     public event Action? Changed;
 
-    /// <summary>같은 픽셀의 기존 비트맵이 있으면 공유해 메모리를 줄인다.</summary>
+    /// <summary>
+    /// 같은 픽셀의 기존 비트맵이 있으면 공유해 메모리를 줄인다. 앞 장면이 이미 압축되어 있으면 여기서 풀어 견주지 않는다.
+    /// 화면이 멈추기를 기다리는 순간이기 때문이다. 이때는 나중에 압축한 결과끼리 견주어 한 벌로 합친다.
+    /// </summary>
     public Scene CreateScene(CaptureResult cap)
     {
         var hash = Scene.HashPixels(cap.Image);
-        var twin = _scenes.FirstOrDefault(s => s.ImageHash == hash && SameScreen(s, cap));
+        var alike = _scenes.Where(s => s.ImageHash == hash && s.PixelWidth == cap.Image.PixelWidth && s.PixelHeight == cap.Image.PixelHeight).ToList();
+        var twin = alike.FirstOrDefault(s => !s.Pixels.IsSettled && SameScreen(s, cap));
         return new Scene
         {
-            Pixels = twin?.Pixels ?? new SceneImage(cap.Image), ImageHash = hash, CapturedAt = cap.CapturedAt, Source = cap.Source,
+            Pixels = twin?.Pixels ?? new SceneImage(cap.Image, alike.FirstOrDefault()?.Pixels), ImageHash = hash, CapturedAt = cap.CapturedAt, Source = cap.Source,
             ScreenRect = cap.ScreenRect, LooksBlack = cap.LooksBlack,
         };
     }
@@ -61,7 +65,11 @@ public sealed class RecallStore
         Changed?.Invoke();
     }
 
-    public long UniqueBytes() => _scenes.Select(s => s.Pixels).Distinct().Sum(p => p.Bytes);
+    public long UniqueBytes()
+    {
+        var all = _scenes.Select(s => s.Pixels).Distinct().ToList();
+        return all.Sum(p => p.RawBytes) + all.Select(p => p.Packed).OfType<byte[]>().Distinct().Sum(b => b.LongLength);
+    }
 
     public void Trim(Scene? protect)
     {

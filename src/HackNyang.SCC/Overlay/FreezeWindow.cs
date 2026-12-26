@@ -306,6 +306,7 @@ public sealed class FreezeWindow : Window
                 break;
             case MosaicAnnot m:
                 Renderer.DrawMask(dc, _scene.Image, m);
+                foreach (var r in _scene.State.Objects.OfType<RedactAnnot>()) Renderer.DrawMask(dc, _scene.Image, r); // 끄는 동안에도 가린 곳은 가려 둔다
                 dc.DrawRectangle(null, new Pen(Brushes.White, 1 / _view.Scale), m.Rect.ToRect());
                 break;
             case SpotlightAnnot or FocusLineAnnot:
@@ -1675,7 +1676,7 @@ public sealed class FreezeWindow : Window
         {
             dc.PushTransform(new ScaleTransform(sc, sc));
             var st = s.State;
-            foreach (var m in st.Objects.Where(o => o.IsMask)) Renderer.DrawMask(dc, s.Image, m);
+            foreach (var m in Renderer.Masks(st.Objects)) Renderer.DrawMask(dc, s.Image, m);
             foreach (var a in st.Objects.Where(o => !o.IsMask && !o.IsShade)) Renderer.DrawAnnot(dc, a);
             Renderer.DrawShades(dc, new Rect(0, 0, s.PixelWidth, s.PixelHeight), st.Objects.Where(o => o.IsShade).ToList());
             dc.Pop();

@@ -13,8 +13,17 @@ public static class IconExport
     public static void WriteArt(string folder)
     {
         Directory.CreateDirectory(folder);
-        foreach (var px in new[] { 128, 512 }) Annotation.SceneSerializer.SavePng(SnapArt.Bitmap(px), Path.Combine(folder, $"snap-{px}.png"));
-        Annotation.SceneSerializer.SavePng(Hero(), Path.Combine(folder, "hero.png"));
+        foreach (var px in new[] { 128, 512 }) Save(SnapArt.Bitmap(px), Path.Combine(folder, $"snap-{px}.png"));
+        Save(Hero(), Path.Combine(folder, "hero.png"));
+    }
+
+    /// <summary>마스코트 그림은 바탕이 투명해서 화면 저장과 따로 쓴다.</summary>
+    private static void Save(BitmapSource bmp, string path)
+    {
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(bmp));
+        using var fs = File.Create(path);
+        enc.Save(fs);
     }
 
     /// <summary>README 머리 그림. 제품 카드와 같은 남색·코랄 바탕.</summary>

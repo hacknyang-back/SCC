@@ -32,6 +32,8 @@ public sealed class LectureSession
     public ProjectDocument Doc { get; private set; }
     public List<Scene> Scenes { get; } = new();
     public bool ReadOnly { get; private set; }
+    /// <summary>파일이 망가지거나 없어서 열지 못한 장면 수.</summary>
+    public int Unreadable { get; private set; }
     private bool _listChanged; // 장면 목록(project.json)을 아직 저장하지 못했다
 
     private LectureSession(string folder, ProjectDocument doc)
@@ -58,13 +60,14 @@ public sealed class LectureSession
                   ?? throw new InvalidDataException("project.json 이 비어 있습니다.");
         var s = new LectureSession(folder, doc) { ReadOnly = doc.FormatVersion > 1 };
         doc.Scenes ??= new List<string>();
+        if (string.IsNullOrWhiteSpace(doc.Name)) doc.Name = Path.GetFileName(folder.TrimEnd('\\', '/'));
         foreach (var dir in doc.Scenes)
         {
             // 폴더 이름만 받는다. 남에게 받은 프로젝트가 다른 위치의 파일을 가리키지 못하게 한다.
-            if (string.IsNullOrWhiteSpace(dir) || dir is "." or ".." || Path.GetFileName(dir) != dir) { Log.Warn("장면 폴더 이름이 올바르지 않음: " + dir); continue; }
+            if (string.IsNullOrWhiteSpace(dir) || dir is "." or ".." || Path.GetFileName(dir) != dir) { Log.Warn("장면 폴더 이름이 올바르지 않음: " + dir); s.Unreadable++; continue; }
             var full = Path.Combine(folder, "scenes", dir);
             try { s.Scenes.Add(SceneSerializer.LoadFromFolder(full)); }
-            catch (Exception ex) { Log.Warn($"장면 열기 실패 {dir}: {ex.Message}"); }
+            catch (Exception ex) { Log.Warn($"장면 열기 실패 {dir}: {ex.Message}"); s.Unreadable++; }
         }
         for (int i = 0; i < s.Scenes.Count; i++) s.Scenes[i].Order = i;
         return s;
@@ -113,7 +116,9 @@ public sealed class LectureSession
         var names = new Queue<string>(Scenes.Select(s => Path.GetFileName(s.ProjectFolder!)));
         var shown = names.ToHashSet();
         Doc.Scenes = Doc.Scenes.Select(d => shown.Contains(d) ? names.Dequeue() : d).ToList();
-        for (int i = 0; i < Scenes.Count; i++) { Scenes[i].Order = i; SaveScene(Scenes[i]); }
+        _listChanged = true; // 아래에서 한 장면을 저장하지 못해도 다음 저장 때 바꾼 순서를 쓴다
+        for (int i = 0; i < Scenes.Count; i++) { Scenes[i].Order = i; Scenes[i].Dirty = true; }
+        foreach (var s in Scenes) SaveScene(s);
         SaveProject();
     }
 

@@ -24,12 +24,15 @@ public sealed class SceneImage
     private byte[]? _packed;
     private string? _file;
     private BitmapSource? _thumb;
+    /// <summary>같은 화면으로 보이는 앞 장면. 압축한 뒤 바이트까지 같으면 한 벌을 함께 쓴다.</summary>
+    private SceneImage? _lookalike;
 
     public int Width { get; }
     public int Height { get; }
 
-    public SceneImage(BitmapSource image)
+    public SceneImage(BitmapSource image, SceneImage? lookalike = null)
     {
+        _lookalike = lookalike;
         _raw = image; Width = image.PixelWidth; Height = image.PixelHeight;
     }
 
@@ -49,6 +52,11 @@ public sealed class SceneImage
     {
         get { lock (_gate) return (_raw != null ? (long)Width * Height * 4 : 0) + (_packed?.LongLength ?? 0); }
     }
+
+    /// <summary>풀린 원본의 크기.</summary>
+    internal long RawBytes { get { lock (_gate) return _raw != null ? (long)Width * Height * 4 : 0; } }
+    /// <summary>압축해 둔 원본. 같은 화면을 찍은 장면끼리는 같은 배열이다.</summary>
+    internal byte[]? Packed { get { lock (_gate) return _packed; } }
 
     public bool IsSettled { get { lock (_gate) return _raw == null; } }
 
@@ -94,8 +102,10 @@ public sealed class SceneImage
         if (raw == null) return;
         _ = Thumbnail();
         var packed = needPack ? PixelTools.EncodePng(raw) : null;
+        if (packed != null && _lookalike?.Packed is { } same && same.AsSpan().SequenceEqual(packed)) packed = same;
         lock (_gate)
         {
+            _lookalike = null;
             _packed ??= packed;
             _recent = new WeakReference<BitmapSource>(raw);
             _raw = null;
@@ -160,10 +170,8 @@ public static class PixelTools
 
     public static byte[] EncodePng(BitmapSource bmp)
     {
-        var enc = new PngBitmapEncoder();
-        enc.Frames.Add(BitmapFrame.Create(new FormatConvertedBitmap(bmp, PixelFormats.Bgr24, null, 0)));
         using var ms = new MemoryStream();
-        enc.Save(ms);
+        PngWriter.Write(ms, bmp, together: false); // 쉬는 동안 뒤에서 하는 일이라 다른 프로그램을 밀어내지 않는다
         return ms.ToArray();
     }
 
