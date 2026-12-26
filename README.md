@@ -9,7 +9,7 @@
 - 광고, 회원가입, 업로드, 사용 통계, AI, 서버 연결이 없습니다. SCC는 파일을 이 PC의 정한 폴더에만 저장하고 어디로도 보내지 않습니다([Windows가 보내는 경우](#화면이-밖으로-나갈-수-있는-때)는 따로 있습니다).
 - 키보드 후킹을 쓰지 않습니다. 전역 단축키는 Windows `RegisterHotKey`만 씁니다.
 
-**[최신 버전 내려받기](https://github.com/hacknyang-back/SCC/releases/latest)** · [0.1.3에서 달라진 점과 시험 내용](docs/releases/0.1.3.md) · [변경 내역](CHANGELOG.md) · [로드맵](NEXT.md) · [만든 이야기와 고친 약점](docs/HISTORY.md) · [아직 확인하지 못한 것](docs/TO_VERIFY.md)
+**[최신 버전 내려받기](https://github.com/hacknyang-back/SCC/releases/latest)** · [0.2.0에서 달라진 점과 시험 내용](docs/releases/0.2.0.md) · [변경 내역](CHANGELOG.md) · [로드맵](NEXT.md) · [만든 이야기와 고친 약점](docs/HISTORY.md) · [아직 확인하지 못한 것](docs/TO_VERIFY.md)
 
 ## 화면 둘러보기
 
@@ -137,7 +137,7 @@ SCC는 인터넷에 접속하지 않지만, Windows의 다른 기능이 저장�
 각 ZIP과 EXE의 SHA-256은 릴리스와 `artifacts\<버전>\`의 `SHA256SUMS.txt`에 있습니다.
 
 ```powershell
-Get-FileHash .\HackNyang.SCC-0.1.3-win-x64.zip -Algorithm SHA256
+Get-FileHash .\HackNyang.SCC-0.2.0-win-x64.zip -Algorithm SHA256
 ```
 
 ## 빌드
@@ -152,6 +152,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 개발 중 실행은 `dotnet run --project src\HackNyang.SCC`, 테스트만은 `dotnet test SCC.slnx`입니다.
 
 `dotnet test tests\HackNyang.SCC.GuiTests`는 앱을 실제로 띄워 마우스와 키보드를 움직이는 시험입니다. 도는 동안 PC를 만지지 마세요. 설정은 시험용 폴더를 따로 씁니다.
+속도와 메모리는 `dotnet run -c Release --project tests\HackNyang.SCC.Bench`로 잽니다. 창을 띄우지 않고 만든 그림으로만 재므로 다른 일을 하는 중에 돌려도 됩니다. 잰 값과 견준 방법은 [docs/bench](docs/bench/README.md)에 있습니다.
 `v<버전>` 태그를 올리면 GitHub Actions가 시험, 빌드, 배포 ZIP 실행 시험을 모두 통과한 경우에만 릴리스를 만들고, 공개된 파일을 다시 받아 실행해 봅니다. 저장소에 쓰는 권한은 만들어진 파일을 올리는 작업에만 있고, 그 작업은 저장소의 코드를 돌리지 않습니다.
 
 ## 라이선스
