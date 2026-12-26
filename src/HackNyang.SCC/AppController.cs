@@ -46,7 +46,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     private readonly Dictionary<string, string> _hotkeyErrors = new();
     private DispatcherTimer? _saveTimer;
     private Action? _saveEdit;
-    private bool _saveFailed;
+    private bool _saveFailed, _settingsFailed, _autoSaveFailed; // 같은 실패를 되풀이해서 알리지 않는다
     private long _retryAt; // 저장에 실패한 뒤 이 시각까지는 다시 쓰지 않는다(Environment.TickCount64)
 
     public AppController(Application app) { _app = app; }
@@ -58,7 +58,13 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         Store.Load();
         ThemeManager.Apply(_app, Settings.Appearance.Theme);
         ApplyRecallLimits();
-        Store.Changed += _ => { ApplyRecallLimits(); };
+        Store.Changed += _ => { _settingsFailed = false; ApplyRecallLimits(); };
+        Store.SaveFailed += reason =>
+        {
+            if (_settingsFailed || _settingsWindow != null) return; // 설정 창은 스스로 보여 준다
+            _settingsFailed = true;
+            _tray?.Balloon("설정을 저장하지 못했습니다", reason + "\n바꾼 설정은 SCC 를 끌 때까지만 쓰입니다.", warning: true);
+        };
 
         _tray = new TrayIcon($"{AppInfo.ProductName} {AppInfo.Version}");
         _tray.LeftClick += () => Dispatch(Freeze);
@@ -476,15 +482,18 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         bool saved = scene.AutoSavedPath != null && File.Exists(scene.AutoSavedPath);
         if (Settings.Save.AutoSave && scene.HasAnnotations && !(saved && scene.AutoSavedRevision == scene.Revision))
         {
+            string? problem = null;
             try
             {
                 int revision = scene.Revision;
                 var bmp = Renderer.Flatten(scene.Image, scene.State);
                 if (saved) SceneSerializer.SavePng(bmp, scene.AutoSavedPath!);
-                else scene.AutoSavedPath = SaveImage(bmp, false, out _);
+                else scene.AutoSavedPath = SaveImage(bmp, false, out problem);
                 if (scene.AutoSavedPath != null) scene.AutoSavedRevision = revision; // 실패하면 다음에 떠날 때 다시 저장한다
             }
-            catch (Exception ex) { Log.Error("자동 저장 실패", ex); }
+            catch (Exception ex) { Log.Error("자동 저장 실패", ex); problem = ex.Message; }
+            if (problem != null && !_autoSaveFailed) _tray?.Balloon("판서한 화면을 자동으로 저장하지 못했습니다", problem, warning: true);
+            _autoSaveFailed = problem != null;
         }
         // 판서 화면을 켠 채 장면을 오갈 때도 떠난 장면은 압축해 둔다.
         if (!scene.Pixels.IsSettled && (Recall.Contains(scene) || Session?.Contains(scene) == true)) PixelTools.RunInBackground(scene.Pixels.Settle);
@@ -596,7 +605,10 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         }
         catch (Exception ex)
         {
-            SccDialog.Show("세션을 시작하지 못했습니다", ex.Message, new[] { "확인" });
+            Log.Error("세션 시작 실패", ex);
+            Session = null;
+            if (OverlayOpen) _tray?.Balloon("세션을 시작하지 못했습니다", ex.Message, warning: true); // 확인 창을 띄우면 판서 화면까지 잠긴다
+            else SccDialog.Show("세션을 시작하지 못했습니다", ex.Message, new[] { "확인" });
         }
     }
 

@@ -1009,7 +1009,8 @@ public sealed class FreezeWindow : Window
             e.Handled = true; return;
         }
 
-        if (Is("exit", key, mods))
+        // 나가는 키를 다른 키로 바꿨거나 Esc 에 다른 동작을 넣은 설정을 가져왔어도 Esc 는 언제나 나간다.
+        if (key == Key.Escape || Is("exit", key, mods))
         {
             // Esc 한 번이면 원래 화면. 도구 모음이나 최근 장면 띠가 열려 있어도 바로 끝낸다.
             // 그리던 도형만은 먼저 취소한다(실수로 시작한 획을 버리는 용도).
@@ -1131,9 +1132,9 @@ public sealed class FreezeWindow : Window
         CommitText();
         if (original && _scene.HasMasks)
         {
-            var ok = MessageBox.Show(this,
+            var ok = MessageBox.Show(this, // [예/아니요] 창은 Esc 를 받지 않아 [확인/취소] 로 묻는다
                 "이 장면에는 가리기가 있습니다.\n원본 별도 저장은 가리기 전 화면을 그대로 저장합니다.\n공유 폴더가 아닌 곳에 보관하세요. 계속할까요?",
-                "원본 별도 저장", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+                "원본 별도 저장", MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
             if (!ok) return;
         }
         var bmp = original ? _scene.Image : Renderer.Flatten(_scene.Image, _scene.State);
@@ -1229,10 +1230,15 @@ public sealed class FreezeWindow : Window
         _closing = true;
         SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         _toastTimer?.Stop();
-        if (_eraserSizeChanged) _host.Store.Save();
-        if (_mode == FreezeMode.Annotate) _host.OnSceneLeft(_scene);
-        _sceneView.Scene = null; // 창이 수거되기 전에도 원본 비트맵을 바로 놓는다.
-        Finished?.Invoke(this);
+        try
+        {
+            if (_eraserSizeChanged) _host.Store.Save();
+            if (_mode == FreezeMode.Annotate) _host.OnSceneLeft(_scene);
+            _sceneView.Scene = null; // 창이 수거되기 전에도 원본 비트맵을 바로 놓는다.
+        }
+        catch (Exception ex) { Log.Error("판서를 마무리하지 못함", ex); } // 여기서 멈추면 앱은 정지 화면이 아직 떠 있는 줄 알고 다음 호출을 모두 막는다
+        try { Finished?.Invoke(this); }
+        catch (Exception ex) { Log.Error("정지 화면을 닫은 뒤 처리 실패", ex); }
         // 원래 앱으로 입력을 돌려준다.
         if (_returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo)) NativeMethods.ForceForeground(_returnTo);
     }

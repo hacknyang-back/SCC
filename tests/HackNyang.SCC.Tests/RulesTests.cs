@@ -300,6 +300,39 @@ public class SaveRules
     });
 }
 
+/// <summary>저장 도중에 강제로 꺼져도 앞서 저장한 것이 남는다.</summary>
+public class KillRules
+{
+    [Fact]
+    public void Killed_at_any_moment_the_last_finished_save_is_still_there()
+    {
+        var random = new Random(7);
+        for (int i = 0; i < 15; i++)
+        {
+            using var d = new TempDir();
+            var exe = Path.Combine(AppContext.BaseDirectory, "HackNyang.SCC.Bench.exe");
+            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { ArgumentList = { "--keep-saving", d.Path }, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
+            int saved = 0;
+            var reading = Task.Run(() => { while (p.StandardOutput.ReadLine() is { } line) saved = int.Parse(line); });
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref saved) > 0, 30000), "저장을 시작하지 못함");
+            Thread.Sleep(random.Next(400));
+            p.Kill(); p.WaitForExit(); Assert.True(reading.Wait(10000));
+            Assert.True(saved > 0);
+            Sta.Run(() =>
+            {
+                var scene = LectureSession.Open(Path.Combine(d.Path, "강의")).Scenes.Single();
+                Assert.InRange(int.Parse(scene.Title), saved, saved + 1);
+                Assert.Equal(3, scene.State.Objects.Count);
+                Assert.Equal(1920, scene.Image.PixelWidth);
+                Assert.True(SceneSerializer.LoadPng(Path.Combine(d.Path, "shot.png")).PixelWidth > 0);
+            });
+            var store = new SettingsStore(d.Path); store.Load();
+            Assert.Null(store.RecoveredCorruptCopy);
+            Assert.InRange(int.Parse(store.Current.Save.Pattern[1..]), saved, saved + 1);
+        }
+    }
+}
+
 /// <summary>직접 쓰는 PNG 가 규격에 맞고 픽셀을 그대로 담는다.</summary>
 public class PngRules
 {

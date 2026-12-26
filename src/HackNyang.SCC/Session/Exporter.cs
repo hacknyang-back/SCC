@@ -24,7 +24,11 @@ public static class Exporter
 {
     public const int MaxFramesPerScene = 12;
 
-    public sealed record ExportResult(string Folder, int Scenes, int Images, List<string> Files);
+    public sealed record ExportResult(string Folder, int Scenes, int Images, List<string> Files)
+    {
+        /// <summary>파일이 망가져 처음부터 열지 못해 빠진 장면 수.</summary>
+        public int Missing { get; init; }
+    }
 
     public sealed class StudentScene
     {
@@ -40,6 +44,16 @@ public static class Exporter
         if (!markdown && !html) throw new ArgumentException("Markdown 또는 HTML 중 하나를 고르세요.");
         // 항상 새 폴더(기존 폴더 재사용 금지 — 다른 파일이 섞이지 않게).
         var folder = FileNaming.Unique(targetFolder);
+        try { return Write(projectName, scenes, folder, markdown, html, progress); }
+        catch
+        {
+            try { Directory.Delete(folder, true); } catch { } // 반쯤 만든 교재를 완성본으로 알고 나눠 주지 않게(방금 새로 만든 폴더다)
+            throw;
+        }
+    }
+
+    private static ExportResult Write(string projectName, IList<Scene> scenes, string folder, bool markdown, bool html, Action<int, int>? progress)
+    {
         var images = Path.Combine(folder, "images");
         Directory.CreateDirectory(images);
         var files = new List<string>();

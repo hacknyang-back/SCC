@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\HackNyang.SCC\HackNyang.SCC.csproj" />
+    <ProjectReference Include="..\HackNyang.SCC.Bench\HackNyang.SCC.Bench.csproj" />
   </ItemGroup>
 
   <ItemGroup>

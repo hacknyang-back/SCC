@@ -40,6 +40,7 @@ internal static class Program
         if (args is ["--compare", var before, var after]) { Compare(before, after); return 0; }
         try
         {
+            if (Arg("--keep-saving") is { } folder) { KeepSaving(folder); return 0; }
             if (Arg("--memory") is { } kind) { Console.WriteLine(MemoryCase(kind)); return 0; }
             _repeat = int.Parse(Arg("--repeat") ?? "9"); _only = Arg("--only") ?? "";
             Directory.CreateDirectory(Temp);
@@ -171,6 +172,22 @@ internal static class Program
     private static readonly DrawingVisual Surface = new();
     private static void Draw(Scene c) { using var dc = Surface.RenderOpen(); Renderer.RenderScene(dc, c.Image, c.State); }
     private static void Finish(Scene c, int seed) { var s = Screens.Stroke(seed, 300, W4, H4); s.Id = c.NewId(); c.Apply(st => st.Objects.Add(s)); Draw(c); }
+
+    /// <summary>꺼질 때까지 저장을 되풀이하고, 저장이 끝난 번호를 한 줄씩 적는다. 시험(KillRules)이 아무 때나 강제로 끝내고 무엇이 남았는지 본다.</summary>
+    private static void KeepSaving(string folder)
+    {
+        var store = new SettingsStore(folder); store.Load();
+        var session = LectureSession.Create(folder, "강의");
+        var scene = Small(1, 3); session.Track(scene);
+        for (int n = 1; ; n++)
+        {
+            scene.Title = n.ToString(); scene.Dirty = true;
+            session.SaveScene(scene);
+            SceneSerializer.SavePng(n % 2 == 0 ? scene.Image : Screens.Photo(200, 100), Path.Combine(folder, "shot.png"));
+            store.Current.Save.Pattern = "n" + n; if (!store.Save()) return;
+            Console.WriteLine(n); Console.Out.Flush();
+        }
+    }
 
     // ───────────── 메모리 ─────────────
 

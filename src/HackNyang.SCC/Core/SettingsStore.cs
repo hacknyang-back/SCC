@@ -170,6 +170,7 @@ public sealed class SettingsStore
         {
             LastSaveError = ex.Message;
             Log.Error("설정 저장 실패", ex);
+            SaveFailed?.Invoke(ex.Message);
             return false;
         }
     }

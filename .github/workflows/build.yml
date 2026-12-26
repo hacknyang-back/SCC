@@ -36,6 +36,12 @@ jobs:
           ./build.ps1 -SkipTests
           $dir = (Get-ChildItem artifacts -Directory)[0].FullName
           ./tests/smoke.ps1 -Zip (Get-ChildItem $dir -Filter *.zip).FullName -Sums "$dir/SHA256SUMS.txt"
+      - name: 이전 버전의 설정과 강의를 새 버전으로 여는 시험
+        if: always()
+        shell: pwsh
+        run: |
+          $old = ./tests/old-release.ps1 -To old
+          ./tests/upgrade.ps1 -Old $old -Zip (Get-ChildItem artifacts -Recurse -Filter *.zip).FullName
       - name: EXE 옆에 다른 DLL 이 있어도 싣지 않는지 시험
         if: always()
         shell: pwsh

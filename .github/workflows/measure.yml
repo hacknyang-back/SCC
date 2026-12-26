@@ -24,16 +24,11 @@ jobs:
         shell: pwsh
         run: |
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
-          $old = (Get-Content tests/measure-against.txt).Trim(); $zip = "HackNyang.SCC-$old-win-x64.zip"
-          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$old"
-          foreach ($f in $zip, 'SHA256SUMS.txt') { Invoke-WebRequest "$base/$f" -OutFile $f }
-          $want = (@(Get-Content SHA256SUMS.txt) -match [regex]::Escape($zip))[0].Split(' ')[0]
-          if ((Get-FileHash $zip).Hash -ne $want) { throw 'SHA-256 이 다릅니다.' }
-          Expand-Archive $zip old
+          $old = ./tests/old-release.ps1 -To old; $v = (Get-Content tests/measure-against.txt).Trim()
           ./build.ps1 -SkipTests
           $new = (Get-ChildItem artifacts -Recurse -Filter HackNyang.SCC.exe)[0].FullName
           New-Item -ItemType Directory out | Out-Null
-          ./tests/measure.ps1 -Exe "$old=old/HackNyang.SCC.exe", "지금=$new" -Rounds 9 -Out out/real.json
+          ./tests/measure.ps1 -Exe "$v=$old", "지금=$new" -Rounds 9 -Out out/real.json
       - name: 창 없이 재기
         if: always()
         shell: pwsh

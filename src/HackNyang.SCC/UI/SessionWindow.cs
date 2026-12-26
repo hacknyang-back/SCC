@@ -176,6 +176,7 @@ public sealed class SessionWindow : Window
             return;
         }
         RefreshScenes();
+        _status.Text = _project.Unreadable > 0 ? $"열지 못한 장면 {_project.Unreadable}개는 목록과 교재에서 빠집니다. 파일은 그대로 두었습니다." : "";
         if (_scenes.Items.Count > 0) _scenes.SelectedIndex = 0;
         else _detail.Content = Empty("장면이 없습니다", "세션 기록 중 판서를 하면 그 화면이 장면으로 추가됩니다.");
     }
@@ -376,8 +377,9 @@ public sealed class SessionWindow : Window
         try
         {
             var name = FileNaming.Sanitize($"{_project.Doc.Name}_학생용_{DateTime.Now:yyyyMMdd_HHmm}");
+            int missing = _project.Unreadable;
             var result = await RunExport(_project.Doc.Name, scenes, Path.Combine(dlg.FolderName, name), md, html);
-            ShowExported(result, html);
+            ShowExported(result with { Missing = missing }, html);
         }
         catch (Exception ex)
         {
@@ -388,18 +390,19 @@ public sealed class SessionWindow : Window
 
     private void ShowExported(Exporter.ExportResult result, bool html)
     {
-        _status.Text = $"내보냄: 장면 {result.Scenes}, 이미지 {result.Images}";
+        var missing = result.Missing > 0 ? $"\n열지 못한 장면 {result.Missing}개는 빠졌습니다." : "";
+        _status.Text = $"내보냄: 장면 {result.Scenes}, 이미지 {result.Images}{missing}";
         if (_app.OverlayOpen || !IsActive)
         {
             // 확인 창은 앱의 다른 창을 모두 잠근다. 판서 중에 띄우면 정지 화면을 닫을 수 없게 된다. 슬라이드 위로 띄우지도 않는다.
-            _app.Notify("학생용 교재를 만들었습니다", result.Folder);
+            _app.Notify("학생용 교재를 만들었습니다", result.Folder + missing);
             _status.Text += "\n" + result.Folder;
             return;
         }
         try
         {
             int r = SccDialog.Show("학생용 교재를 만들었습니다",
-                $"{result.Folder}\n\n장면 {result.Scenes}개 · 이미지 {result.Images}장\n강사 메모·가리기 전 원본·편집용 데이터는 넣지 않았습니다.",
+                $"{result.Folder}\n\n장면 {result.Scenes}개 · 이미지 {result.Images}장\n강사 메모·가리기 전 원본·편집용 데이터는 넣지 않았습니다.{missing}",
                 html ? new[] { "폴더 열기", "HTML 열기", "닫기" } : new[] { "폴더 열기", "닫기" });
             if (r == 0) OpenInExplorer(result.Folder);
             else if (r == 1 && html) Process.Start(new ProcessStartInfo(Path.Combine(result.Folder, "index.html")) { UseShellExecute = true });
