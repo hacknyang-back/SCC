@@ -5,6 +5,13 @@ using System.Windows.Media.Imaging;
 
 namespace HackNyang.SCC.Tests;
 
+internal static class OwnFolder
+{
+    /// <summary>시험이 남기는 기록이 이 PC 에서 쓰는 SCC 의 폴더로 가지 않게 한다.</summary>
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void Init() => Core.AppInfo.DataFolder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "scc-unit-tests");
+}
+
 /// <summary>WPF 렌더링은 STA 스레드가 필요하다.</summary>
 internal static class Sta
 {

@@ -9,3 +9,5 @@ TestResults/
 .vs/
 .idea/
 *.swp
+# 이 PC 에서만 쓰는 도구와 패키지
+.local/

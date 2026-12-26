@@ -28,6 +28,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="HackNyang.SCC.Tests" />
     <InternalsVisibleTo Include="HackNyang.SCC.GuiTests" />
+    <InternalsVisibleTo Include="HackNyang.SCC.Bench" />
   </ItemGroup>
 
   <!-- 앱이 쓰지 않는 런타임 부속(디버거 엔진, 예비 GC, QUIC, VB/C# 동적 바인더, DB)을 배포본에서 뺀다. WPF 부속은 빼지 않는다: 리본 어셈블리는 안 쓰는 것 같아도 슬라이더·스크롤의 명령 이름을 찾을 때 불러온다. -->
