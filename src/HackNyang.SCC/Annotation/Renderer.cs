@@ -221,9 +221,20 @@ public static class Renderer
         return g;
     }
 
+    // 다 그은 획의 모양. 한 획을 더할 때마다 앞의 획을 모두 다시 만들지 않는다. 화면에 떠 있는 동안만 남도록 약하게 쥔다.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<List<Pt>, Tuple<int, WeakReference<Geometry>>> Shapes = new();
+
+    private static Geometry Shape(List<Pt> points)
+    {
+        if (Shapes.TryGetValue(points, out var made) && made.Item1 == points.Count && made.Item2.TryGetTarget(out var shape)) return shape;
+        shape = StrokeGeometry(points);
+        Shapes.AddOrUpdate(points, Tuple.Create(points.Count, new WeakReference<Geometry>(shape)));
+        return shape;
+    }
+
     private static void DrawStroke(DrawingContext dc, StrokeAnnot s)
     {
-        var g = StrokeGeometry(s.Points);
+        var g = Shape(s.Points);
         if (s.Highlighter)
         {
             dc.PushOpacity(s.Opacity);
