@@ -21,6 +21,8 @@
   <ItemGroup>
     <Resource Include="Assets\scc.ico" Condition="Exists('Assets\scc.ico')" />
     <EmbeddedResource Include="Session\StudentTemplate.html" LogicalName="StudentTemplate.html" />
+    <EmbeddedResource Include="Assets\snap.png" LogicalName="snap.png" />
+    <EmbeddedResource Include="Assets\snap-face.png" LogicalName="snap-face.png" />
   </ItemGroup>
 
   <ItemGroup>

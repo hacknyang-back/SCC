@@ -440,7 +440,6 @@ public sealed class SessionWindow : Window
     {
         var sp = new StackPanel { Margin = new Thickness(10, 60, 10, 10), HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 460 };
         var m = Ui.Mascot(72);
-        m.Opacity = 0.9;
         sp.Children.Add(m);
         var t = Ui.H1(title); t.FontSize = 18; t.TextAlignment = TextAlignment.Center; t.Margin = new Thickness(0, 14, 0, 6);
         sp.Children.Add(t);

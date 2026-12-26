@@ -9,11 +9,11 @@
 - 광고, 회원가입, 업로드, 사용 통계, AI, 서버 연결이 없습니다. SCC는 파일을 이 PC의 정한 폴더에만 저장하고 어디로도 보내지 않습니다([Windows가 보내는 경우](#화면이-밖으로-나갈-수-있는-때)는 따로 있습니다).
 - 키보드 후킹을 쓰지 않습니다. 전역 단축키는 Windows `RegisterHotKey`만 씁니다.
 
-**[최신 버전 내려받기](https://github.com/hacknyang-back/SCC/releases/latest)** · [0.1.2에서 달라진 점과 시험 내용](docs/releases/0.1.2.md) · [변경 내역](CHANGELOG.md) · [로드맵](NEXT.md) · [만든 이야기와 고친 약점](docs/HISTORY.md) · [아직 확인하지 못한 것](docs/TO_VERIFY.md)
+**[최신 버전 내려받기](https://github.com/hacknyang-back/SCC/releases/latest)** · [0.1.3에서 달라진 점과 시험 내용](docs/releases/0.1.3.md) · [변경 내역](CHANGELOG.md) · [로드맵](NEXT.md) · [만든 이야기와 고친 약점](docs/HISTORY.md) · [아직 확인하지 못한 것](docs/TO_VERIFY.md)
 
 ## 화면 둘러보기
 
-강의 방식에 맞게 바꿀 수 있는 설정 화면입니다. 바꾼 값은 바로 적용됩니다. (그림은 0.1.0-preview.002에서 찍었고, 이 화면들의 구성은 0.1.2에서도 같습니다.)
+강의 방식에 맞게 바꿀 수 있는 설정 화면입니다. 바꾼 값은 바로 적용됩니다. (그림은 0.1.3에서 찍었습니다.)
 
 ### 펜·지우개·도형
 
@@ -137,7 +137,7 @@ SCC는 인터넷에 접속하지 않지만, Windows의 다른 기능이 저장�
 각 ZIP과 EXE의 SHA-256은 릴리스와 `artifacts\<버전>\`의 `SHA256SUMS.txt`에 있습니다.
 
 ```powershell
-Get-FileHash .\HackNyang.SCC-0.1.2-win-x64.zip -Algorithm SHA256
+Get-FileHash .\HackNyang.SCC-0.1.3-win-x64.zip -Algorithm SHA256
 ```
 
 ## 빌드
@@ -158,5 +158,6 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 [Apache License 2.0](LICENSE)입니다. 누구나 무료로 쓰고, 고치고, 나눠 줄 수 있습니다. 나눠 줄 때는 `LICENSE`와 [NOTICE](NOTICE)를 함께 넣고, 고친 파일에는 고쳤다고 적어 주세요.
 EXE에 들어 있는 .NET 런타임은 자기 라이선스를 그대로 따릅니다. 그 글은 [THIRD-PARTY.txt](THIRD-PARTY.txt)에 있습니다.
+HackNyang 이름과 고양이 그림은 이 라이선스에 들어 있지 않습니다([NOTICE](NOTICE), [그림의 출처](docs/brand/PROVENANCE.md)).
 
 Copyright 2026 HackNyang

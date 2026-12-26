@@ -3,5 +3,9 @@ Copyright 2026 HackNyang
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
+The HackNyang name, the product and character names and the HackNyang cat artwork
+(the Snap pictures) are not licensed under the Apache License.
+Where the pictures come from: docs/brand/PROVENANCE.md in the source repository.
+
 The released program includes the .NET Runtime and the Windows Desktop Runtime,
 which keep their own licenses. See THIRD-PARTY.txt.
