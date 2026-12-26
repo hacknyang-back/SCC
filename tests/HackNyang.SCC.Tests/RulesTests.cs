@@ -26,6 +26,27 @@ public class MaskRules
         for (int y = 20; y < 60; y += 5) for (int x = 40; x < 120; x += 5) Assert.Equal(Colors.Black, Img.At(o, x, y));
     });
 
+    /// <summary>가린 곳에 걸친 칸이 원본에서 평균을 내면, 가린 색이 가린 곳 바로 옆에 나타난다.</summary>
+    [Fact]
+    public void Mosaic_next_to_a_redaction_does_not_take_color_from_under_it() => Sta.Run(() =>
+    {
+        var img = Img.Solid(200, 100, Colors.White, new Int32Rect(40, 20, 80, 40), Secret);
+        var cover = new RedactAnnot { Rect = new RectD(40, 20, 80, 40), Color = "#000000" };
+        var mosaic = new MosaicAnnot { Rect = new RectD(109, 20, 60, 36), Block = 12 };
+        Clean(Renderer.Flatten(img, new SceneState { Objects = { cover, mosaic } }), "가린 뒤 모자이크");
+        Clean(Shown(img, new SceneState { Objects = { mosaic, cover } }), "모자이크 뒤 가리기");
+        Assert.True(Img.ContainsColor(Renderer.Flatten(img, new SceneState { Objects = { mosaic } }), Secret, 60)); // 가리지 않은 것까지 달라지지는 않는다
+    });
+
+    /// <summary>받은 파일의 가리기 자리가 셀 수 없는 수이면, 가리지 않은 채 내보내지 말고 모두 가린다.</summary>
+    [Fact]
+    public void Redaction_with_a_broken_place_covers_everything() => Sta.Run(() =>
+    {
+        var img = Img.Solid(60, 40, Secret);
+        foreach (var bad in new[] { new RectD(double.NegativeInfinity, 0, double.PositiveInfinity, 40), new RectD(double.NaN, 0, 5, 5) })
+            Clean(Renderer.Flatten(img, new SceneState { Objects = { new RedactAnnot { Rect = bad, Color = "#000000" } } }), bad.ToString()!);
+    });
+
     /// <summary>칸이 딱 나누어떨어지지 않을 때 가장자리에 남는 한 줄은 평균 낼 이웃이 적어 원본이 거의 그대로 보인다.</summary>
     [Theory]
     [InlineData(25, 25)]
@@ -222,6 +243,43 @@ public class SaveRules
         Assert.Equal(2, Directory.GetFiles(d.Path).Length);
     });
 
+    /// <summary>동기화, 백업, 백신은 파일을 "지워도 된다"고 하며 읽는다. 그동안에도 저장된다.</summary>
+    [Fact]
+    public void Saving_works_while_a_sync_program_reads_the_file() => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var s = LectureSession.Create(d.Path);
+        var scene = new Scene { Image = Pic(Colors.White), Title = "a" }; s.Track(scene);
+        string json = Path.Combine(scene.ProjectFolder!, "scene.json"), png = Path.Combine(d.Path, "a.png");
+        SceneSerializer.SavePng(Pic(Colors.Red), png);
+        foreach (var share in new[] { FileShare.Read | FileShare.Delete, FileShare.ReadWrite | FileShare.Delete })
+            using (File.Open(json, FileMode.Open, FileAccess.Read, share)) using (File.Open(png, FileMode.Open, FileAccess.Read, share))
+            {
+                scene.Title = share.ToString(); scene.Dirty = true;
+                s.SaveScene(scene); SceneSerializer.SavePng(Pic(Colors.Blue), png);
+            }
+        Assert.Equal((FileShare.ReadWrite | FileShare.Delete).ToString(), LectureSession.Open(s.Folder).Scenes[0].Title);
+        Assert.Equal(Colors.Blue, Img.At(SceneSerializer.LoadPng(png), 1, 1));
+        Assert.Empty(Directory.GetFiles(d.Path, "*.tmp", SearchOption.AllDirectories));
+    });
+
+    /// <summary>더 새 버전이 만든 강의는 고쳐 쓰지 않는다. 쓰지 않았으면 저장했다고도 하지 않는다.</summary>
+    [Fact]
+    public void Lecture_from_a_newer_version_says_it_was_not_saved() => Sta.Run(() =>
+    {
+        using var d = new TempDir();
+        var s = LectureSession.Create(d.Path);
+        s.Track(new Scene { Image = Pic(Colors.White), Title = "a" });
+        var file = Path.Combine(s.Folder, "project.json");
+        File.WriteAllText(file, File.ReadAllText(file).Replace("\"formatVersion\": 1", "\"formatVersion\": 2"));
+        var opened = LectureSession.Open(s.Folder);
+        Assert.True(opened.ReadOnly);
+        opened.Scenes[0].Title = "b"; opened.Scenes[0].Dirty = true;
+        Assert.ThrowsAny<IOException>(() => opened.SaveScene(opened.Scenes[0]));
+        Assert.ThrowsAny<IOException>(() => opened.Reorder(opened.Scenes.ToList()));
+        Assert.Equal("a", LectureSession.Open(s.Folder).Scenes[0].Title);
+    });
+
     /// <summary>장면을 끌어 순서를 바꾸다 한 장면을 저장하지 못해도, 다음에 저장할 때 바꾼 순서가 남는다.</summary>
     [Fact]
     public void Order_that_could_not_be_saved_is_saved_later() => Sta.Run(() =>
@@ -366,6 +424,8 @@ public class PngRules
             at += len + 12;
         }
         Assert.Equal("IEND", last);
+        Assert.Contains("sRGB", System.Text.Encoding.ASCII.GetString(png, 0, 80)); // 색과 크기(96 DPI)를 적어야 문서에 붙였을 때 전과 같은 크기로 놓인다
+        Assert.Contains("pHYs", System.Text.Encoding.ASCII.GetString(png, 0, 80));
         var z = body.ToArray(); using var raw = new MemoryStream();
         using (var s = new ZLibStream(new MemoryStream(z), CompressionMode.Decompress)) s.CopyTo(raw);
         var px = raw.ToArray();

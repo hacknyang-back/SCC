@@ -134,6 +134,44 @@ public class RulesTests
         EscReturnsToTheLecture("설정 저장 실패 뒤");
     }
 
+    /// <summary>설정 창이 뒤에 열려 있어도, 판서 화면에서 바꾼 설정을 저장하지 못하면 알린다.</summary>
+    [Fact]
+    public void Failed_setting_is_reported_even_with_the_settings_window_open()
+    {
+        _f.Ui(() => { _f.App.Store.Save(); _f.App.OpenSettings(); });
+        using (File.Open(_f.Ui(() => _f.App.Store.FilePath), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            _f.Ui(() => { Tray.Balloon("시험", "앞의 알림을 지움"); _f.App.RememberRecentColor("#24680A"); });
+            Assert.True(Wait(() => Tray.LastTitle == "설정을 저장하지 못했습니다", 2000), "알리지 않음: " + Tray.LastTitle);
+        }
+        _f.Ui(() => _f.App.Store.Save());
+    }
+
+    /// <summary>가져온 설정을 저장하지 못했는데 "가져왔습니다"라고 하지 않는다.</summary>
+    [Fact]
+    public void Import_that_could_not_be_saved_says_so()
+    {
+        Directory.CreateDirectory(_f.Root);
+        var file = Path.Combine(_f.Root, "good.json");
+        var width = _f.Ui(() => _f.App.Settings.Pen.WidthDip);
+        _f.Ui(() => // 펜 굵기만 다른 설정 파일
+        {
+            _f.App.Settings.Pen.WidthDip = 9; _f.App.Store.Export(file);
+            _f.App.Settings.Pen.WidthDip = width; _f.App.Store.Save(); _f.App.OpenSettings();
+        });
+        var w = _f.Ui(() => Field<SettingsWindow>(_f.App, "_settingsWindow")!);
+        string text;
+        using (File.Open(_f.Ui(() => _f.App.Store.FilePath), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            _f.Post(() => w.ImportFrom(file));
+            Assert.True(Wait(() => _f.Ui(() => _f.App.Settings.Pen.WidthDip == 9)), "가져오지 않음");
+            Thread.Sleep(300);
+            text = _f.Ui(() => Field<System.Windows.Controls.TextBlock>(w, "_saveState")!.Text);
+        }
+        _f.Ui(() => { _f.App.Settings.Pen.WidthDip = width; _f.App.Store.Save(); });
+        Assert.StartsWith("저장 안 됨", text);
+    }
+
     [Fact]
     public void Session_that_cannot_start_does_not_lock_the_freeze_screen()
     {
