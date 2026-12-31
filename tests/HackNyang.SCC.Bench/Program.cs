@@ -22,7 +22,7 @@ public sealed record Report(string Version, string Date, string Os, int Cpus, Li
 ///   ... --compare 전.json 후.json     두 결과를 표로 견준다
 /// 창을 띄우지 않고, 화면도 클립보드도 건드리지 않는다. 파일은 임시 폴더에만 쓰고 지운다.
 /// </summary>
-internal static class Program
+internal static partial class Program
 {
     private const int W4 = 3840, H4 = 2160;
     private static readonly string Temp = Path.Combine(Path.GetTempPath(), "scc-bench-" + Environment.ProcessId);
@@ -40,6 +40,8 @@ internal static class Program
         if (args is ["--compare", var before, var after]) { Compare(before, after); return 0; }
         try
         {
+            if (args.Contains("--first")) { First(); return 0; }
+            if (Arg("--lecture") is { } count) { Lecture(int.Parse(count)); return 0; }
             if (Arg("--keep-saving") is { } folder) { KeepSaving(folder); return 0; }
             if (Arg("--memory") is { } kind) { Console.WriteLine(MemoryCase(kind)); return 0; }
             _repeat = int.Parse(Arg("--repeat") ?? "9"); _only = Arg("--only") ?? "";
