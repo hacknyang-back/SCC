@@ -50,6 +50,7 @@ public sealed class AppSettings
         Toolbar.IconDip = Clamp(Toolbar.IconDip, 14, 48);
         Toolbar.HitTargetDip = Clamp(Toolbar.HitTargetDip, Toolbar.IconDip + 4, 72);
         Toolbar.Opacity = Clamp(Toolbar.Opacity, 0.35, 1.0);
+        Toolbar.Items = ToolbarLayout.Normalize(Toolbar.Items);
         Toolbar.Layout = Toolbar.Layout is "vertical" ? "vertical" : "horizontal";
         Toolbar.Palette = CleanColors(Toolbar.Palette, d.Toolbar.Palette, 12);
         Toolbar.RecentColors = CleanColors(Toolbar.RecentColors, new List<string>(), 6);
@@ -137,6 +138,8 @@ public sealed class GeneralSettings
 
 public sealed class ToolbarSettings
 {
+    [JsonConverter(typeof(ToolbarItemsConverter))]
+    public List<ToolbarItem> Items { get; set; } = ToolbarLayout.Defaults();
     public double IconDip { get; set; } = 24;
     public double HitTargetDip { get; set; } = 38;
     public double Opacity { get; set; } = 1.0;
