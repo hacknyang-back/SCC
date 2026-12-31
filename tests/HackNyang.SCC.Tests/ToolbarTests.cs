@@ -4,6 +4,24 @@ namespace HackNyang.SCC.Tests;
 
 public class ToolbarTests
 {
+    [Theory]
+    [InlineData("null", 104)]
+    [InlineData("{}", 104)]
+    [InlineData("\"잘못된 값\"", 104)]
+    [InlineData("99999", 104)]
+    [InlineData("72", 72)]
+    [InlineData("152", 152)]
+    public void Invalid_thumbnail_width_preserves_old_shortcuts(string width, int expected)
+    {
+        using var dir = new TempDir();
+        var store = new SettingsStore(dir.Path);
+        File.WriteAllText(store.FilePath, "{\"hotkeys\":{\"annotation\":{\"pen\":\"Ctrl+Alt+P\"}},\"session\":{\"thumbnailWidth\":" + width + "}}");
+        var settings = store.Load();
+        Assert.Equal("Ctrl+Alt+P", settings.Hotkeys.Annotation["pen"]);
+        Assert.Equal(expected, settings.Session.ThumbnailWidth);
+        Assert.Equal(expected, new SettingsStore(dir.Path).Load().Session.ThumbnailWidth);
+    }
+
     [Fact]
     public void Custom_rows_and_hidden_tools_survive_restart_and_reset_is_local()
     {

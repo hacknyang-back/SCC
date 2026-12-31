@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace HackNyang.SCC.Core;
@@ -279,6 +280,20 @@ public sealed class SaveSettings
 
 public sealed class SessionSettings
 {
+    private sealed class WidthConverter : JsonConverter<int>
+    {
+        public override int Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int width)) return width;
+            if (reader.TokenType == JsonTokenType.String && int.TryParse(reader.GetString(), out width)) return width;
+            reader.Skip();
+            return 104;
+        }
+
+        public override void Write(Utf8JsonWriter writer, int value, JsonSerializerOptions options) => writer.WriteNumberValue(value);
+    }
+
+    [JsonConverter(typeof(WidthConverter))]
     public int ThumbnailWidth { get; set; } = 104;
     public bool RecordOnFirstStroke { get; set; } = true;
     public bool StartOnLaunch { get; set; }
