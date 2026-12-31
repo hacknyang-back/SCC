@@ -394,9 +394,11 @@ public sealed class SessionWindow : Window
             Title = "학생용 폴더를 만들 위치",
             InitialDirectory = Directory.Exists(AppInfo.DefaultExportsFolder) ? AppInfo.DefaultExportsFolder : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
         };
-        Directory.CreateDirectory(AppInfo.DefaultExportsFolder);
-        dlg.InitialDirectory = AppInfo.DefaultExportsFolder;
-        if (dlg.ShowDialog(this) != true) return;
+        try
+        {
+            if (dlg.ShowDialog(this) != true) return;
+        }
+        catch (Exception ex) { _status.Text = "저장 위치 선택 실패: " + ex.Message; return; }
         // 원본 프로젝트 폴더 안에는 만들지 않는다.
         if (IsInside(dlg.FolderName, _project.Folder))
         {

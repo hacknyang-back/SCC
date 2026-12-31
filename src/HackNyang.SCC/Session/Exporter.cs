@@ -42,12 +42,27 @@ public static class Exporter
     public static ExportResult ExportStudent(string projectName, IList<Scene> scenes, string targetFolder, bool markdown, bool html, Action<int, int>? progress = null)
     {
         if (!markdown && !html) throw new ArgumentException("Markdown 또는 HTML 중 하나를 고르세요.");
-        // 항상 새 폴더(기존 폴더 재사용 금지 — 다른 파일이 섞이지 않게).
-        var folder = FileNaming.Unique(targetFolder);
-        try { return Write(projectName, scenes, folder, markdown, html, progress); }
+        if (!scenes.Any(s => !s.Excluded)) throw new InvalidOperationException("내보낼 장면이 없습니다.");
+        // 교재가 완성된 뒤 이름을 얻는다. 그사이 다른 내보내기가 만든 폴더에는 쓰지도 지우지도 않는다.
+        var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetFolder));
+        var parent = Path.GetDirectoryName(target) ?? throw new ArgumentException("교재 폴더 이름이 필요합니다.");
+        var staging = Path.Combine(parent, $".scc-{Guid.NewGuid():N}.tmp");
+        Directory.CreateDirectory(staging);
+        try
+        {
+            var result = Write(projectName, scenes, staging, markdown, html, progress);
+            for (int attempt = 0; ; attempt++)
+            {
+                var folder = FileNaming.Unique(target);
+                try { Directory.Move(staging, folder); }
+                catch (IOException) when (attempt < 8 && (Directory.Exists(folder) || File.Exists(folder))) { continue; }
+                Log.Info($"학생용 출력 {folder} 장면 {result.Scenes} 이미지 {result.Images}");
+                return result with { Folder = folder };
+            }
+        }
         catch
         {
-            try { Directory.Delete(folder, true); } catch { } // 반쯤 만든 교재를 완성본으로 알고 나눠 주지 않게(방금 새로 만든 폴더다)
+            try { Directory.Delete(staging, true); } catch { }
             throw;
         }
     }
@@ -108,7 +123,6 @@ public static class Exporter
             File.WriteAllText(Path.Combine(folder, "index.html"), BuildHtml(projectName, student), new UTF8Encoding(false));
             files.Add("index.html");
         }
-        Log.Info($"학생용 출력 {folder} 장면 {student.Count} 이미지 {imageCount}");
         return new ExportResult(folder, student.Count, imageCount, files);
     }
 
@@ -183,10 +197,13 @@ public static class Exporter
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             Encoder = JavaScriptEncoder.Default, // <, >, &, ' 를 \uXXXX 로 — </script> 탈출 불가
         });
-        return template
-            .Replace("{{TITLE}}", WebUtility.HtmlEncode(OneLine(projectName)))
-            .Replace("{{DATA}}", json)
-            .Replace("{{GENERATOR}}", WebUtility.HtmlEncode("HackNyang SCC " + AppInfo.Version));
+        // 사용자 입력에 들어 있는 {{DATA}} 같은 글은 다시 치환하지 않는다.
+        return Regex.Replace(template, @"\{\{(TITLE|DATA|GENERATOR)\}\}", m => m.Groups[1].Value switch
+        {
+            "TITLE" => WebUtility.HtmlEncode(OneLine(projectName)),
+            "DATA" => json,
+            _ => WebUtility.HtmlEncode("HackNyang SCC " + AppInfo.Version)
+        });
     }
 
     private static string LoadTemplate()
