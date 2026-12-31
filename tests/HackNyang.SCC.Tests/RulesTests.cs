@@ -362,7 +362,15 @@ public class SaveRules
 public class KillRules
 {
     [Fact]
-    public void Killed_at_any_moment_the_last_finished_save_is_still_there()
+    public void Crash_test_worker_uses_the_solution_configuration()
+    {
+        static string? Configuration(Type type) =>
+            System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Reflection.AssemblyConfigurationAttribute>(type.Assembly)?.Configuration;
+        Assert.Equal(Configuration(typeof(KillRules)), Configuration(typeof(Bench.Report)));
+    }
+
+    [Fact]
+    public async Task Killed_at_any_moment_the_last_finished_save_is_still_there()
     {
         var random = new Random(7);
         for (int i = 0; i < 15; i++)
@@ -371,10 +379,25 @@ public class KillRules
             var exe = Path.Combine(AppContext.BaseDirectory, "HackNyang.SCC.Bench.exe");
             using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { ArgumentList = { "--keep-saving", d.Path }, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
             int saved = 0;
-            var reading = Task.Run(() => { while (p.StandardOutput.ReadLine() is { } line) saved = int.Parse(line); });
-            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref saved) > 0, 30000), "저장을 시작하지 못함");
-            Thread.Sleep(random.Next(400));
-            p.Kill(); p.WaitForExit(); Assert.True(reading.Wait(10000));
+            async Task ReadSaves()
+            {
+                while (await p.StandardOutput.ReadLineAsync() is { } line) Volatile.Write(ref saved, int.Parse(line));
+            }
+            var reading = ReadSaves();
+            try
+            {
+                var limit = System.Diagnostics.Stopwatch.StartNew();
+                while (Volatile.Read(ref saved) == 0 && limit.ElapsedMilliseconds < 30000 && !p.HasExited)
+                    await Task.Delay(10);
+                Assert.True(Volatile.Read(ref saved) > 0, "저장을 시작하지 못함");
+                await Task.Delay(random.Next(400));
+            }
+            finally
+            {
+                if (!p.HasExited) p.Kill();
+                await p.WaitForExitAsync();
+                await reading.WaitAsync(TimeSpan.FromSeconds(10));
+            }
             Assert.True(saved > 0);
             Sta.Run(() =>
             {
