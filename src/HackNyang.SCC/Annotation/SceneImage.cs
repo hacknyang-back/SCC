@@ -154,6 +154,14 @@ public static class PixelTools
         finally { NativeMemory.Free(mem); }
     }
 
+    /// <summary>GDI의 네 번째 바이트는 알파가 아니다. Bgr32로 읽으면 버퍼 전체를 고쳐 쓸 필요가 없다.</summary>
+    internal static BitmapSource FromGdi(IntPtr bits, int w, int h)
+    {
+        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, bits, checked(w * h * 4), w * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
     /// <summary>32비트 픽셀 메모리로 불투명 비트맵을 만든다(알파를 제자리에서 255 로 맞춘다).</summary>
     public static unsafe BitmapSource FromMemory(IntPtr bits, int w, int h)
     {

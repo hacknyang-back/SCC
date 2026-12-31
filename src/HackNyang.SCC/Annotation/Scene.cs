@@ -164,7 +164,7 @@ public sealed class Scene
         for (int y = 0; y < h; y += step)
         {
             bmp.CopyPixels(new Int32Rect(0, y, w, 1), row, stride, 0);
-            for (int i = 0; i < row.Length; i += 16) Mix(BitConverter.ToUInt32(row, i));
+            for (int i = 0; i < row.Length; i += 16) Mix(BitConverter.ToUInt32(row, i) | 0xFF000000u);
         }
         return hash;
     }
@@ -178,7 +178,10 @@ public sealed class Scene
         {
             a.CopyPixels(new Int32Rect(0, y, a.PixelWidth, 1), ra, stride, 0);
             b.CopyPixels(new Int32Rect(0, y, b.PixelWidth, 1), rb, stride, 0);
-            if (!ra.AsSpan().SequenceEqual(rb)) return false;
+            if (ra.AsSpan().SequenceEqual(rb)) continue;
+            if (a.Format != System.Windows.Media.PixelFormats.Bgr32 && b.Format != System.Windows.Media.PixelFormats.Bgr32) return false;
+            for (int i = 0; i < stride; i += 4)
+                if (((BitConverter.ToUInt32(ra, i) ^ BitConverter.ToUInt32(rb, i)) & 0xFFFFFF) != 0) return false;
         }
         return true;
     }

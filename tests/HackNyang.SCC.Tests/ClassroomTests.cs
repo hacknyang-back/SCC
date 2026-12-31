@@ -50,6 +50,31 @@ public class ClassroomTests
         Assert.Empty(list.Selection);
     });
 
+    [Fact]
+    public void Gdi_padding_is_not_opacity_and_original_is_independent_of_buffer() => Sta.Run(() =>
+    {
+        using var dir = new TempDir();
+        var bytes = new byte[] { 3, 2, 1, 0, 3, 2, 1, 127, 3, 2, 1, 255 };
+        var bits = System.Runtime.InteropServices.Marshal.AllocHGlobal(bytes.Length);
+        System.Windows.Media.Imaging.BitmapSource image;
+        try
+        {
+            System.Runtime.InteropServices.Marshal.Copy(bytes, 0, bits, bytes.Length);
+            image = PixelTools.FromGdi(bits, 3, 1);
+        }
+        finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(bits); }
+        var expected = Img.Solid(3, 1, Color.FromRgb(1, 2, 3));
+        Assert.True(image.IsFrozen);
+        Assert.Equal(Scene.HashPixels(expected), Scene.HashPixels(image));
+        Assert.True(Scene.SamePixels(expected, image));
+        Assert.False(Scene.SamePixels(Img.Solid(3, 1, Colors.Black), image));
+        var path = Path.Combine(dir.Path, "합성.png");
+        SceneSerializer.SavePng(image, path);
+        Assert.True(Scene.SamePixels(expected, SceneSerializer.LoadPng(path)));
+        Assert.True(Scene.SamePixels(expected, Renderer.Flatten(image, new SceneState())));
+        for (int i = 0; i < 3; i++) Assert.Equal(Color.FromRgb(1, 2, 3), Img.At(image, i, 0));
+    });
+
     private static LectureSession Sample(string root)
     {
         var session = LectureSession.Create(root, "강의");

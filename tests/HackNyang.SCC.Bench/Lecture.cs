@@ -20,7 +20,7 @@ internal static partial class Program
             new Span<uint>(mem, size / 4).Fill(0x00123456);
             var watch = Stopwatch.StartNew();
             var black = ScreenCapturer.LooksBlack(new ReadOnlySpan<byte>(mem, size), W4, H4);
-            var image = PixelTools.FromMemory((IntPtr)mem, W4, H4);
+            var image = PixelTools.FromGdi((IntPtr)mem, W4, H4);
             var scene = new RecallStore().CreateScene(new CaptureResult
             {
                 Image = image, ScreenRect = new(0, 0, W4, H4), CapturedAt = DateTime.Now, LooksBlack = black

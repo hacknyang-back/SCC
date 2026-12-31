@@ -94,7 +94,7 @@ internal static partial class Program
             int size = from.PixelWidth * from.PixelHeight * 4;
             var mem = Buffers.Get(from, size);
             ScreenCapturer.LooksBlack(new ReadOnlySpan<byte>((void*)mem, size), from.PixelWidth, from.PixelHeight);
-            recall.CreateScene(Cap(PixelTools.FromMemory(mem, from.PixelWidth, from.PixelHeight)));
+            recall.CreateScene(Cap(PixelTools.FromGdi(mem, from.PixelWidth, from.PixelHeight)));
         }
         Measure("freeze.new", "멈추기 준비, 4K 한 대", () => new RecallStore(), s => Prepare(Four(), (RecallStore)s!));
         Measure("freeze.wide", "멈추기 준비, 4K 두 대를 한 번에", () => new RecallStore(), s => Prepare(wide ??= Screens.Make(W4 * 2, H4, 2), (RecallStore)s!));
