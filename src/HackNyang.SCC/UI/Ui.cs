@@ -54,6 +54,10 @@ public static class Ui
         if (!string.IsNullOrEmpty(desc)) left.Children.Add(Sub(desc));
         g.Children.Add(left);
         if (control is FrameworkElement fe) { fe.VerticalAlignment = VerticalAlignment.Center; }
+        System.Windows.Automation.AutomationProperties.SetName(control, title);
+        if (control is Panel panel)
+            foreach (var child in panel.Children)
+                if (child is Slider slider) System.Windows.Automation.AutomationProperties.SetName(slider, title);
         Grid.SetColumn(control, 1);
         g.Children.Add(control);
         return g;
@@ -89,6 +93,7 @@ public static class Ui
             content = sp;
         }
         var b = new Button { Content = content, Style = St(primary ? "Scc.PrimaryButton" : "Scc.Button"), Margin = new Thickness(0, 0, 8, 0) };
+        if (icon != null) System.Windows.Automation.AutomationProperties.SetName(b, text);
         b.Click += (_, _) => click();
         return b;
     }

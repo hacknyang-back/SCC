@@ -36,7 +36,7 @@ public sealed class SettingsWindow : Window
         _app = app;
         Title = "설정 — HackNyang SCC";
         ThemeManager.StyleWindow(this);
-        Width = 1000; Height = 760; MinWidth = 860; MinHeight = 560;
+        Width = 1000; Height = 760; MinWidth = 380; MinHeight = 300;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); DoSave(); };
@@ -68,16 +68,17 @@ public sealed class SettingsWindow : Window
             _nav[key] = rb;
             navs.Children.Add(rb);
         }
-        side.Children.Add(navs);
+        side.Children.Add(new ScrollViewer { Content = navs, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         root.Children.Add(side);
 
         var main = new DockPanel();
         var footer = new DockPanel { Margin = new Thickness(32, 10, 32, 16) };
-        var fl = new StackPanel { Orientation = Orientation.Horizontal };
+        var fl = new WrapPanel();
         fl.Children.Add(Ui.Button("기본값 복원", ResetDefaults));
         fl.Children.Add(Ui.Button("설정 파일 위치", () => OpenFileLocation(_app.Store.FilePath), icon: "folder"));
         fl.Children.Add(Ui.Button("내보내기", ExportSettings, icon: "export"));
         fl.Children.Add(Ui.Button("가져오기", ImportSettings));
+        DockPanel.SetDock(fl, Dock.Top);
         footer.Children.Add(fl);
         _saveState.HorizontalAlignment = HorizontalAlignment.Right;
         _saveState.SetResourceReference(TextBlock.ForegroundProperty, "Scc.SubText");
@@ -88,8 +89,9 @@ public sealed class SettingsWindow : Window
         main.Children.Add(scroll);
         Grid.SetColumn(main, 1);
         root.Children.Add(main);
-        Content = root;
-
+        var layout = new AdaptiveColumns(root, ["설정 목록", "상세 설정"], 1, 860, 610, 360);
+        Content = layout;
+        foreach (var link in _nav.Values) link.Click += (_, _) => layout.SelectColumn(1);
         ShowPage(page ?? "general");
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && Keyboard.FocusedElement is not HotkeyBox) Close(); };
         Closed += (_, _) => { if (_saveTimer.IsEnabled) { _saveTimer.Stop(); DoSave(); } };

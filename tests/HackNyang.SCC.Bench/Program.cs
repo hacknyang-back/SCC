@@ -40,6 +40,11 @@ internal static partial class Program
         if (args is ["--compare", var before, var after]) { Compare(before, after); return 0; }
         try
         {
+            if (args.Contains("--layout"))
+            {
+                try { LayoutChecks.Run(Temp); return 0; }
+                catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            }
             if (args.Contains("--first")) { First(); return 0; }
             if (Arg("--lecture") is { } count) { Lecture(int.Parse(count)); return 0; }
             if (Arg("--keep-saving") is { } folder) { KeepSaving(folder); return 0; }

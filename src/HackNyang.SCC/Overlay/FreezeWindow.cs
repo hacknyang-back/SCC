@@ -1326,6 +1326,17 @@ public sealed class FreezeWindow : Window
     private readonly List<(Border Ring, string Hex)> _swatches = new();
     private readonly List<(ToggleButton Btn, double Factor)> _widthButtons = new();
 
+    internal Border PrepareToolbar(Size viewport)
+    {
+        if (_toolbar == null) BuildToolbar();
+        var toolbar = _toolbar!;
+        toolbar.MaxWidth = Math.Max(1, viewport.Width - 16);
+        toolbar.MaxHeight = Math.Max(1, viewport.Height - 16);
+        toolbar.Visibility = Visibility.Visible;
+        toolbar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        return toolbar;
+    }
+
     private void BuildToolbar()
     {
         double hit = S.Toolbar.HitTargetDip, icon = S.Toolbar.IconDip;
@@ -1392,7 +1403,12 @@ public sealed class FreezeWindow : Window
         var recent = Group();
         foreach (var color in S.Toolbar.RecentColors.Where(c => !colors.Contains(c, StringComparer.OrdinalIgnoreCase)).Take(2))
             recent.Children.Add(Swatch(color, hit, "최근 색상", null));
-        if (recent.Children.Count > 0) controls["recent"] = recent;
+        if (recent.Children.Count > 0)
+        {
+            foreach (UIElement swatch in recent.Children)
+                System.Windows.Automation.AutomationProperties.SetName(swatch, "최근 색상");
+            controls["recent"] = recent;
+        }
         controls["picker"] = Act("plus", "다른 색 고르기", null, () =>
         {
             var picked = HackNyang.SCC.UI.ColorPicker.Pick(this, _color, S.Toolbar.Palette);
@@ -1564,12 +1580,7 @@ public sealed class FreezeWindow : Window
     private void ShowToolbar(Point? at)
     {
         if (_mode != FreezeMode.Annotate) return;
-        if (_toolbar == null) BuildToolbar();
-        var tb = _toolbar!;
-        tb.MaxWidth = Math.Max(1, ActualWidth - 16);
-        tb.MaxHeight = Math.Max(1, ActualHeight - 16);
-        tb.Visibility = Visibility.Visible;
-        tb.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var tb = PrepareToolbar(new Size(ActualWidth, ActualHeight));
         var size = tb.DesiredSize;
         Point p = at ?? new Point((ActualWidth - size.Width) / 2, 16);
         if (at != null) p = new Point(p.X + 14, p.Y + 14);

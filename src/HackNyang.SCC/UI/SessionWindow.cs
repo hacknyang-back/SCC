@@ -43,7 +43,7 @@ public sealed class SessionWindow : Window
         _app = app;
         Title = "강의 세션 관리 — HackNyang SCC";
         ThemeManager.StyleWindow(this);
-        Width = 1240; Height = 800; MinWidth = 980; MinHeight = 600;
+        Width = 1240; Height = 800; MinWidth = 360; MinHeight = 300;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
         var root = new Grid();
@@ -69,6 +69,7 @@ public sealed class SessionWindow : Window
         openFolder.Margin = new Thickness(18, 8, 18, 18);
         DockPanel.SetDock(openFolder, Dock.Bottom);
         left.Children.Add(openFolder);
+        System.Windows.Automation.AutomationProperties.SetName(_projects, "강의 프로젝트");
         _projects.Background = Brushes.Transparent; _projects.BorderThickness = new Thickness(0);
         _projects.Margin = new Thickness(10, 0, 10, 0);
         _projects.ItemContainerStyle = Ui.St("Scc.ListItem");
@@ -115,15 +116,19 @@ public sealed class SessionWindow : Window
         exportBar.Children.Add(Ui.Button("학생용 내보내기 (Markdown + HTML)", () => Export(true, true), primary: true, icon: "export"));
         exportBar.Children.Add(Ui.Button("Markdown만", () => Export(true, false)));
         exportBar.Children.Add(Ui.Button("HTML만", () => Export(false, true)));
-        exportBar.Children.Add(_status);
+        _status.Margin = new Thickness(14, 3, 14, 4);
+        _status.TextTrimming = TextTrimming.CharacterEllipsis;
+        _status.MaxHeight = 46;
         DockPanel.SetDock(exportBar, Dock.Bottom);
         right.Children.Add(exportBar);
         right.Children.Add(new ScrollViewer { Content = _detail, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         Grid.SetColumn(right, 2);
         root.Children.Add(right);
 
-        Content = root;
         Reload(folder);
+        var layout = new AdaptiveColumns(root, ["프로젝트", "장면", "상세·내보내기"], _project == null ? 0 : 1, 980, 334, 412);
+        DockPanel.SetDock(_status, Dock.Bottom);
+        Content = new DockPanel { Children = { _status, layout } };
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
         Closing += (_, e) =>
         {
@@ -156,7 +161,9 @@ public sealed class SessionWindow : Window
             var sp = new StackPanel();
             sp.Children.Add(new TextBlock { Text = Path.GetFileName(f), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap });
             sp.Children.Add(Ui.Sub(f == active ? "● 지금 기록 중" : Directory.GetLastWriteTime(f).ToString("yyyy-MM-dd HH:mm")));
-            _projects.Items.Add(new ListBoxItem { Content = sp, Tag = f });
+            var entry = new ListBoxItem { Content = sp, Tag = f };
+            System.Windows.Automation.AutomationProperties.SetName(entry, Path.GetFileName(f));
+            _projects.Items.Add(entry);
         }
         if (_projects.Items.Count == 0)
         {
