@@ -25,13 +25,15 @@ public sealed class SessionWindow : Window
 {
     private readonly AppController _app;
     private readonly ListBox _projects = new();
-    private readonly ListBox _scenes = new();
+    private readonly SceneList _scenes = new();
     private readonly ContentControl _detail = new();
     private LectureSession? _project;
     private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly ContentControl _sessionButton = new() { Margin = new Thickness(0, 14, 0, 0), Focusable = false };
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Scene, Tuple<int, BitmapSource>> _thumbs = new();
-    private readonly Dictionary<Scene, TextBlock> _titles = new();
+    private readonly TextBlock _count = new() { FontWeight = FontWeights.SemiBold, FontSize = 16, VerticalAlignment = VerticalAlignment.Center };
+    private CheckBox? _excludeSwitch;
+    private bool _binding, _savingBatch;
+    private string? _boundFolder;
     private string _shown = "";
     private bool _exporting;
     private bool _reselecting;
@@ -77,20 +79,32 @@ public sealed class SessionWindow : Window
 
         // 장면 목록
         var mid = new DockPanel { Margin = new Thickness(14, 18, 8, 14) };
-        var mh = new DockPanel { Margin = new Thickness(4, 0, 4, 10) };
-        var mt = new TextBlock { Text = "장면", FontWeight = FontWeights.SemiBold, FontSize = 16, VerticalAlignment = VerticalAlignment.Center };
-        mh.Children.Add(mt);
+        var mh = new StackPanel { Margin = new Thickness(4, 0, 4, 8) };
+        int[] widths = [72, 104, 152];
+        int width = _app.Settings.Session.ThumbnailWidth;
+        _scenes.ResizePreviews(width);
+        var sizes = Ui.Segments(["작게", "보통", "크게"], Array.IndexOf(widths, width), i =>
+        {
+            _scenes.ResizePreviews(widths[i]);
+            _app.Settings.Session.ThumbnailWidth = widths[i];
+            _app.Store.Save();
+        });
+        System.Windows.Automation.AutomationProperties.SetName(sizes, "장면 썸네일 크기");
+        mh.Children.Add(_count);
+        mh.Children.Add(Ui.Horizontal(new TextBlock { Text = "미리보기  ", VerticalAlignment = VerticalAlignment.Center }, sizes));
+        mh.Children.Add(Ui.Sub("Ctrl 여러 장 · Shift 범위 · Ctrl+A 전체"));
         DockPanel.SetDock(mh, Dock.Top);
         mid.Children.Add(mh);
-        var order = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 10, 0, 0) };
-        order.Children.Add(Ui.Button("위로", () => Move(-1), icon: "up"));
-        order.Children.Add(Ui.Button("아래로", () => Move(1), icon: "down"));
+        var order = new StackPanel { Margin = new Thickness(4, 6, 0, 0) };
+        order.Children.Add(Ui.Horizontal(Ui.Button("전체 선택", _scenes.SelectAll), Ui.Button("선택 해제", _scenes.UnselectAll)));
+        order.Children.Add(Ui.Horizontal(Ui.Button("교재에서 제외", () => SetExcluded(true)), Ui.Button("다시 포함", () => SetExcluded(false))));
+        order.Children.Add(Ui.Horizontal(Ui.Button("위로", () => Move(-1), icon: "up"), Ui.Button("아래로", () => Move(1), icon: "down")));
         DockPanel.SetDock(order, Dock.Bottom);
         mid.Children.Add(order);
         _scenes.Background = Brushes.Transparent; _scenes.BorderThickness = new Thickness(0);
         _scenes.ItemContainerStyle = Ui.St("Scc.ListItem");
         ScrollViewer.SetHorizontalScrollBarVisibility(_scenes, ScrollBarVisibility.Disabled);
-        _scenes.SelectionChanged += (_, _) => ShowDetail();
+        _scenes.SelectionChanged += (_, _) => { if (!_binding) ShowDetail(); };
         mid.Children.Add(_scenes);
         Grid.SetColumn(mid, 1);
         root.Children.Add(mid);
@@ -113,10 +127,10 @@ public sealed class SessionWindow : Window
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
         Closing += (_, e) =>
         {
-            if (_exporting) e.Cancel = true;
+            if (_exporting || _savingBatch) e.Cancel = true;
             else if (!SaveOrAsk("닫기")) e.Cancel = true;
         };
-        Activated += (_, _) => { if (!_exporting && _project != null && Stamp() != _shown) RefreshScenes(Selected ?? _project.Scenes.FirstOrDefault()); };
+        Activated += (_, _) => { if (!_exporting && _project != null && Stamp() != _shown) RefreshScenes(); };
     }
 
     /// <summary>강의 세션이 시작·종료되었다(이 창의 버튼이나 트레이 메뉴).</summary>
@@ -148,7 +162,8 @@ public sealed class SessionWindow : Window
         {
             _detail.Content = Empty("아직 강의 세션이 없습니다",
                 "[세션 기록 시작]을 누르면 판서한 장면이 개인 프로젝트에 저장됩니다.\n모든 클릭을 자동으로 캡처하지 않습니다. 판서가 생긴 화면만 하나의 장면이 됩니다.");
-            _scenes.Items.Clear();
+            _project = null;
+            RefreshScenes();
             return;
         }
         var target = select ?? active ?? folders[0];
@@ -177,67 +192,46 @@ public sealed class SessionWindow : Window
         }
         RefreshScenes();
         _status.Text = _project.Unreadable > 0 ? $"열지 못한 장면 {_project.Unreadable}개는 목록과 교재에서 빠집니다. 파일은 그대로 두었습니다." : "";
-        if (_scenes.Items.Count > 0) _scenes.SelectedIndex = 0;
-        else _detail.Content = Empty("장면이 없습니다", "세션 기록 중 판서를 하면 그 화면이 장면으로 추가됩니다.");
+        if (_scenes.Items.Count == 0) _detail.Content = Empty("장면이 없습니다", "세션 기록 중 판서를 하면 그 화면이 장면으로 추가됩니다.");
     }
 
-    private void RefreshScenes(Scene? select = null)
+    private void RefreshScenes()
     {
-        _scenes.Items.Clear();
-        _titles.Clear();
-        _shown = Stamp();
-        if (_project == null) return;
-        int i = 0;
-        foreach (var s in _project.Scenes)
-        {
-            i++;
-            var g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
-            g.ColumnDefinitions.Add(new ColumnDefinition());
-            var thumb = new Border { CornerRadius = new CornerRadius(6), ClipToBounds = true, Height = 62, Child = new Image { Source = Thumbnail(s, 200), Stretch = Stretch.UniformToFill } };
-            g.Children.Add(thumb);
-            var sp = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            sp.Children.Add(_titles[s] = new TextBlock { Text = TitleLine(i, s), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap });
-            sp.Children.Add(Ui.Sub($"{s.CapturedAt:HH:mm:ss} · 판서 {s.State.Objects.Count}{(s.HasMasks ? " · 가리기" : "")}"));
-            if (s.Excluded) sp.Children.Add(new TextBlock { Text = "내보내기 제외", FontSize = 12, Foreground = Ui.Res("Scc.Warn") });
-            Grid.SetColumn(sp, 1);
-            g.Children.Add(sp);
-            g.Opacity = s.Excluded ? 0.55 : 1;
-            _scenes.Items.Add(new ListBoxItem { Content = g, Tag = s });
-        }
-        if (select != null) _scenes.SelectedItem = _scenes.Items.Cast<ListBoxItem>().FirstOrDefault(x => x.Tag == select);
-    }
-
-    private static string TitleLine(int number, Scene s) => $"{number}. {(string.IsNullOrWhiteSpace(s.Title) ? "제목 없음" : s.Title)}";
-
-    /// <summary>장면이 바뀌지 않았으면 만들어 둔 그림을 쓴다. 장면이 많은 강의에서 순서를 바꿀 때마다 원본을 모두 다시 읽지 않는다.</summary>
-    private BitmapSource? Thumbnail(Scene s, int width)
-    {
-        if (_thumbs.TryGetValue(s, out var made) && made.Item1 == s.Revision) return made.Item2;
+        _binding = true;
         try
         {
-            var bmp = MakeThumbnail(s, width);
-            _thumbs.AddOrUpdate(s, Tuple.Create(s.Revision, bmp));
-            return bmp;
+            _scenes.Bind(_project?.Scenes ?? [], _project != null && _project.Folder == _boundFolder);
+            _boundFolder = _project?.Folder;
+            _shown = Stamp();
         }
-        catch (Exception ex) { Log.Error("장면 미리보기 실패", ex); return null; } // 원본 파일이 없는 장면 하나 때문에 목록이 멈추지 않게
+        finally { _binding = false; }
+        ShowDetail();
     }
 
     internal static BitmapSource MakeThumbnail(Scene s, int width)
-    {
-        var flat = Renderer.Flatten(s.Image, s.State);
-        double scale = Math.Min(1, width / (double)flat.PixelWidth); // 좁고 긴 그림을 늘리면 몇 GB 가 된다
-        return PixelTools.Copy(new TransformedBitmap(flat, new ScaleTransform(scale, scale))); // 작은 사본만 남긴다.
-    }
+        => Reduce(Renderer.Flatten(s.Image, s.State), width);
 
-    private Scene? Selected => (_scenes.SelectedItem as ListBoxItem)?.Tag as Scene;
+    private static BitmapSource Reduce(BitmapSource flat, int width)
+    {
+        double scale = Math.Min(1, width / (double)Math.Max(flat.PixelWidth, flat.PixelHeight));
+        return scale >= 1 ? flat : PixelTools.Copy(new TransformedBitmap(flat, new ScaleTransform(scale, scale)));
+    }
 
     private void ShowDetail()
     {
-        var s = Selected;
-        if (s == null) return;
+        _excludeSwitch = null;
+        int count = _scenes.SelectedItems.Count;
+        _count.Text = $"장면 {_scenes.Items.Count}개 · {count}개 선택";
+        if (_scenes.Items.Count == 0) return;
+        if (count != 1 || _scenes.SelectedItem is not Scene s)
+        {
+            int excluded = _scenes.Selection.Count(x => x.Excluded);
+            _detail.Content = count == 0 ? Empty("장면을 선택하세요", "한 장을 고르면 판서와 설명을 편집할 수 있습니다.")
+                : Empty($"{count}개 선택", $"교재 포함 {count - excluded}개 · 제외 {excluded}개\n선택한 장면의 순서와 포함 여부를 함께 바꿀 수 있습니다.");
+            return;
+        }
         BitmapSource flat;
-        try { flat = Renderer.Flatten(s.Image, s.State); }
+        try { flat = Renderer.Flatten(s.Image, s.State); _scenes.Remember(s, Reduce(flat, 200)); }
         catch (Exception err) { _detail.Content = Empty("장면 원본을 열지 못했습니다", err.Message); return; }
         var sp = new StackPanel();
         var img = new Image { Source = flat, Stretch = Stretch.Uniform, MaxHeight = 380 };
@@ -262,7 +256,8 @@ public sealed class SessionWindow : Window
                 HorizontalScrollBarVisibility = mono ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled,
             };
             if (mono) tb.FontFamily = new FontFamily("Cascadia Mono, Consolas, D2Coding");
-            tb.TextChanged += (_, _) => { set(tb.Text); s.Dirty = true; };
+            System.Windows.Automation.AutomationProperties.SetName(tb, label);
+            tb.TextChanged += (_, _) => { set(tb.Text); s.MetadataChanged(); };
             tb.LostFocus += (_, _) => SaveScene(s);
             sp.Children.Add(tb);
             return tb;
@@ -270,12 +265,12 @@ public sealed class SessionWindow : Window
         Field("제목", null, s.Title, v =>
         {
             s.Title = v;
-            if (_project != null && _titles.TryGetValue(s, out var line)) line.Text = TitleLine(_project.Scenes.IndexOf(s) + 1, s);
+            _scenes.RefreshRow(s);
         });
         Field("설명", "학생용 교재에 표시됩니다.", s.Description, v => s.Description = v, multi: true);
         Field("명령어", "직접 입력하거나 붙여넣은 텍스트만 사용합니다(이미지에서 추측하지 않음). 교재에서 복사 버튼이 생깁니다.", s.Command, v => s.Command = v, multi: true, mono: true);
         Field("강사용 메모", "학생용 출력에는 절대 들어가지 않습니다.", s.Notes, v => s.Notes = v, multi: true);
-        var ex = Ui.Row("학생용 내보내기에서 제외", null, Ui.Switch(s.Excluded, v => { s.Excluded = v; s.Dirty = true; SaveScene(s); RefreshScenes(s); }));
+        var ex = Ui.Row("학생용 내보내기에서 제외", null, _excludeSwitch = Ui.Switch(s.Excluded, SetExcluded));
         ex.Margin = new Thickness(0, 14, 0, 0);
         sp.Children.Add(ex);
         if (s.HasMasks)
@@ -318,16 +313,50 @@ public sealed class SessionWindow : Window
         return true;
     }
 
+    private async void SetExcluded(bool excluded)
+    {
+        if (_savingBatch || _project is not { } project || _scenes.SelectedItems.Count == 0) return;
+        if (project.ReadOnly) { _status.Text = "읽기 전용 강의입니다."; ShowDetail(); return; }
+        var pending = project.SetExcluded(_scenes.Selection, excluded);
+        _scenes.RefreshRows();
+        _shown = Stamp();
+        if (_scenes.SelectedItems.Count == 1 && _scenes.SelectedItem is Scene single && _detail.Content is StackPanel)
+        {
+            // 선택한 한 장의 미리보기와 입력 중인 내용을 그대로 둔다.
+            if (_excludeSwitch != null) _excludeSwitch.IsChecked = single.Excluded;
+        }
+        else ShowDetail();
+        if (pending.Count == 0) return;
+        _savingBatch = true;
+        var root = (UIElement)Content;
+        root.IsEnabled = false;
+        int failures = 0;
+        string? error = null;
+        try
+        {
+            for (int i = 0; i < pending.Count; i++)
+            {
+                try { project.SaveScene(pending[i]); }
+                catch (Exception ex) { failures++; error ??= ex.Message; }
+                if (i % 6 == 5)
+                {
+                    _status.Text = $"저장 중 {i + 1}/{pending.Count}";
+                    await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                }
+            }
+            _status.Text = failures == 0 ? $"{pending.Count}개 저장됨" : $"{failures}개 저장 실패 · 같은 작업으로 재시도 가능\n{error}";
+        }
+        finally { root.IsEnabled = true; _savingBatch = false; }
+    }
+
     private void Move(int dir)
     {
-        var s = Selected;
-        if (s == null || _project == null) return;
-        var list = _project.Scenes.ToList();
-        int i = list.IndexOf(s), j = i + dir;
-        if (j < 0 || j >= list.Count) return;
-        (list[i], list[j]) = (list[j], list[i]);
-        try { _project.Reorder(list); } catch (Exception ex) { _status.Text = "순서 저장 실패: " + ex.Message; }
-        RefreshScenes(s);
+        if (_project == null || _scenes.SelectedItems.Count == 0) return;
+        var list = _project.MoveSelection(_scenes.Selection, dir);
+        if (list.SequenceEqual(_project.Scenes)) return;
+        try { _project.Reorder(list); _status.Text = "순서 저장됨"; }
+        catch (Exception ex) { _status.Text = "순서 저장 실패: " + ex.Message; }
+        RefreshScenes();
     }
 
     private void EditScene(Scene s)
@@ -340,7 +369,7 @@ public sealed class SessionWindow : Window
             {
                 try { if (s.Dirty) project?.SaveScene(s); }
                 catch (Exception ex) { _status.Text = "저장 실패: " + ex.Message; }
-                if (_project == project) { RefreshScenes(s); ShowDetail(); }
+                if (_project == project) RefreshScenes();
                 else if (project != null && _project?.Folder == project.Folder) LoadProject(project.Folder); // 그사이 다시 읽은 옛 내용을 새것으로
                 Activate();
             });

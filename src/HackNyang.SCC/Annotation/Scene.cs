@@ -103,9 +103,11 @@ public sealed class Scene
     public string? ProjectFolder { get; set; }
     private bool _dirty;
     /// <summary>저장할 변경이 있다.</summary>
-    public bool Dirty { get => _dirty; set { _dirty = value; if (value) Revision++; } }
+    public bool Dirty { get => _dirty; set { _dirty = value; if (value) { Revision++; DrawingRevision++; } } }
     /// <summary>바뀔 때마다 커진다. 같은 내용을 다시 그리거나 저장하지 않는 데 쓴다.</summary>
     public int Revision { get; private set; }
+    internal int DrawingRevision { get; private set; }
+    internal void MetadataChanged() { _dirty = true; Revision++; }
     /// <summary>자동 저장한 파일(다시 떠날 때 같은 파일을 갱신한다).</summary>
     public string? AutoSavedPath { get; set; }
     public int AutoSavedRevision { get; set; } = -1;

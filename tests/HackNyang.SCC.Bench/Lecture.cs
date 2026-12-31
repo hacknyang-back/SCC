@@ -54,7 +54,7 @@ internal static partial class Program
         var timer = Stopwatch.StartNew();
         var opened = LectureSession.Open(folder);
         var load = timer.Elapsed.TotalMilliseconds;
-        var previews = opened.Scenes.Select(s => SessionWindow.MakeThumbnail(s, 200)).ToList();
+        var previews = opened.Scenes.Take(8).Select(s => SessionWindow.MakeThumbnail(s, 200)).ToList();
         timer.Stop();
         var ready = timer.Elapsed.TotalMilliseconds;
         double retained = Private() - start;

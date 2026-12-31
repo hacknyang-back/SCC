@@ -105,6 +105,7 @@ public sealed class AppSettings
         Recall.CacheMiB = Math.Clamp(Recall.CacheMiB, 32, 4096);
         Save.Pattern = string.IsNullOrWhiteSpace(Save.Pattern) ? d.Save.Pattern : Save.Pattern;
         Save.Format = "png";
+        Session.ThumbnailWidth = Session.ThumbnailWidth is 72 or 104 or 152 ? Session.ThumbnailWidth : 104;
         return this;
     }
 
@@ -278,6 +279,7 @@ public sealed class SaveSettings
 
 public sealed class SessionSettings
 {
+    public int ThumbnailWidth { get; set; } = 104;
     public bool RecordOnFirstStroke { get; set; } = true;
     public bool StartOnLaunch { get; set; }
     /// <summary>null 이면 문서\HackNyang SCC\Projects</summary>

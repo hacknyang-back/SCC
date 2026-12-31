@@ -50,17 +50,26 @@ public sealed class RecallStore
         // 자동 기록을 꺼도 사용자가 직접 보관한 장면은 남긴다.
         if (!s.Kept && !(Enabled && s.EverAnnotated)) return;
         if (!_scenes.Contains(s)) _scenes.Add(s);
+        s.Pixels.SetInRecall(true);
         Trim(protect ?? s);
         Changed?.Invoke();
     }
 
     public void Remove(Scene s)
     {
-        if (_scenes.Remove(s)) Changed?.Invoke();
+        if (!_scenes.Remove(s)) return;
+        ReleasePreview(s);
+        Changed?.Invoke();
+    }
+
+    private void ReleasePreview(Scene s)
+    {
+        if (!_scenes.Any(other => other.Pixels == s.Pixels)) s.Pixels.SetInRecall(false);
     }
 
     public void Clear()
     {
+        foreach (var scene in _scenes) scene.Pixels.SetInRecall(false);
         _scenes.Clear();
         Changed?.Invoke();
     }
@@ -78,6 +87,7 @@ public sealed class RecallStore
             var victim = _scenes.FirstOrDefault(s => s != protect && !s.Kept); // 직접 보관한 장면은 지우지 않는다.
             if (victim == null) break;
             _scenes.Remove(victim);
+            ReleasePreview(victim);
         }
     }
 

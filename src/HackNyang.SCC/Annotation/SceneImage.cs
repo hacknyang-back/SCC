@@ -24,6 +24,16 @@ public sealed class SceneImage
     private byte[]? _packed;
     private string? _file;
     private BitmapSource? _thumb;
+    private bool _inRecall;
+
+    internal void SetInRecall(bool value)
+    {
+        lock (_gate)
+        {
+            _inRecall = value;
+            if (!value) _thumb = null;
+        }
+    }
     /// <summary>같은 화면으로 보이는 앞 장면. 압축한 뒤 바이트까지 같으면 한 벌을 함께 쓴다.</summary>
     private SceneImage? _lookalike;
 
@@ -100,7 +110,9 @@ public sealed class SceneImage
             needPack = _packed == null && (_file == null || !File.Exists(_file));
         }
         if (raw == null) return;
-        _ = Thumbnail();
+        bool preview;
+        lock (_gate) preview = _inRecall;
+        if (preview) _ = Thumbnail();
         var packed = needPack ? PixelTools.EncodePng(raw) : null;
         if (packed != null && _lookalike?.Packed is { } same && same.AsSpan().SequenceEqual(packed)) packed = same;
         lock (_gate)
@@ -117,9 +129,9 @@ public sealed class SceneImage
     {
         lock (_gate) if (_thumb != null) return _thumb;
         var src = Get();
-        double k = Math.Min(1, ThumbWidth / (double)Width);
+        double k = Math.Min(1, ThumbWidth / (double)Math.Max(Width, Height));
         BitmapSource t = k >= 1 ? src : PixelTools.Copy(new TransformedBitmap(src, new ScaleTransform(k, k)));
-        lock (_gate) return _thumb ??= t;
+        lock (_gate) return _inRecall ? (_thumb ??= t) : t;
     }
 }
 

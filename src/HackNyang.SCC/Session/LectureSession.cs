@@ -117,16 +117,55 @@ public sealed class LectureSession
     public void Reorder(IList<Scene> ordered)
     {
         RefuseIfNewer();
+        if (ordered.Count != Scenes.Count || !Scenes.ToHashSet().SetEquals(ordered))
+            throw new ArgumentException("모든 장면을 한 번씩 넣어야 합니다.", nameof(ordered));
+        var next = ordered.ToList();
         Scenes.Clear();
-        Scenes.AddRange(ordered);
+        Scenes.AddRange(next);
         // 열지 못한 장면은 화면에 없으므로 원래 자리에 그대로 둔다.
         var names = new Queue<string>(Scenes.Select(s => Path.GetFileName(s.ProjectFolder!)));
         var shown = names.ToHashSet();
         Doc.Scenes = Doc.Scenes.Select(d => shown.Contains(d) ? names.Dequeue() : d).ToList();
         _listChanged = true; // 아래에서 한 장면을 저장하지 못해도 다음 저장 때 바꾼 순서를 쓴다
-        for (int i = 0; i < Scenes.Count; i++) { Scenes[i].Order = i; Scenes[i].Dirty = true; }
-        foreach (var s in Scenes) SaveScene(s);
+        for (int i = 0; i < Scenes.Count; i++)
+        {
+            if (Scenes[i].Order == i) continue;
+            Scenes[i].Order = i;
+            Scenes[i].MetadataChanged();
+        }
         SaveProject();
+        foreach (var s in Scenes.Where(s => s.Dirty)) SaveScene(s);
+    }
+
+    internal List<Scene> MoveSelection(ISet<Scene> selection, int direction)
+    {
+        if (direction is not (-1 or 1)) throw new ArgumentOutOfRangeException(nameof(direction));
+        var next = Scenes.ToList();
+        for (int n = 1; n < next.Count; n++)
+        {
+            int i = direction < 0 ? n : next.Count - 1 - n;
+            int j = i + direction;
+            if (selection.Contains(next[i]) && !selection.Contains(next[j]))
+                (next[i], next[j]) = (next[j], next[i]);
+        }
+        return next;
+    }
+
+    // 디스크 쓰기에 실패한 장면도 선택한 상태와 Dirty를 유지해 다음 저장 때 재시도한다.
+    internal List<Scene> SetExcluded(ISet<Scene> selected, bool excluded)
+    {
+        RefuseIfNewer();
+        var pending = new List<Scene>();
+        foreach (var scene in Scenes.Where(selected.Contains))
+        {
+            if (scene.Excluded != excluded)
+            {
+                scene.Excluded = excluded;
+                scene.MetadataChanged();
+            }
+            if (scene.Dirty) pending.Add(scene);
+        }
+        return pending;
     }
 
     /// <summary>저장하지 못한 장면이 있어도 나머지는 모두 저장하고, 그다음에 예외로 알린다. 다시 부르면 남은 장면만 저장한다.</summary>
