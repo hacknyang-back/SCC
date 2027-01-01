@@ -93,10 +93,11 @@ public sealed partial class SessionWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(sizes, "장면 썸네일 크기");
         mh.Children.Add(_count);
         mh.Children.Add(Ui.Horizontal(new TextBlock { Text = "미리보기  ", VerticalAlignment = VerticalAlignment.Center }, sizes));
-        mh.Children.Add(Ui.Sub("Ctrl 여러 장 · Shift 범위 · Ctrl+A 전체"));
+        _selectionHint = Ui.Sub("Ctrl 여러 장 · Shift 범위 · Ctrl+A 전체");
+        mh.Children.Add(_selectionHint);
         DockPanel.SetDock(mh, Dock.Top);
         mid.Children.Add(mh);
-        var order = new StackPanel { Margin = new Thickness(4, 6, 0, 0) };
+        var order = _orderButtons = new StackPanel { Margin = new Thickness(4, 6, 0, 0) };
         order.Children.Add(Ui.Horizontal(Ui.Button("전체 선택", _scenes.SelectAll), Ui.Button("선택 해제", _scenes.UnselectAll)));
         order.Children.Add(Ui.Horizontal(Ui.Button("교재에서 제외", () => SetExcluded(true)), Ui.Button("다시 포함", () => SetExcluded(false))));
         order.Children.Add(Ui.Horizontal(Ui.Button("위로", () => Move(-1), icon: "up"), Ui.Button("아래로", () => Move(1), icon: "down"), Ui.Button("정리…", Organize)));
@@ -116,7 +117,8 @@ public sealed partial class SessionWindow : Window
         exportBar.Children.Add(Ui.Button("학생용 내보내기 (Markdown + HTML)", () => Export(true, true), primary: true, icon: "export"));
         exportBar.Children.Add(Ui.Button("Markdown만", () => Export(true, false)));
         exportBar.Children.Add(Ui.Button("HTML만", () => Export(false, true)));
-        exportBar.Children.Add(Ui.Button("학생이 볼 모습", ToggleStudent));
+        _reviewButton = Ui.Button("학생이 볼 모습", ToggleStudent);
+        exportBar.Children.Add(_reviewButton);
         exportBar.Children.Add(Ui.Button("과정 포함 ✓", ToggleSteps));
         _modeButton = (Button)exportBar.Children[^1];
         _status.Margin = new Thickness(14, 3, 14, 4);
@@ -213,7 +215,9 @@ public sealed partial class SessionWindow : Window
         }
         RefreshScenes();
         _status.Text = _project.Unreadable > 0 ? $"열지 못한 장면 {_project.Unreadable}개는 목록과 교재에서 빠집니다. 파일은 그대로 두었습니다." : "";
-        if (_scenes.Items.Count == 0) _detail.Content = Empty("장면이 없습니다", "세션 기록 중 판서를 하면 그 화면이 장면으로 추가됩니다.");
+        if (_project.Scenes.Count == 0) _detail.Content = Empty("장면이 없습니다", _project.ManualOnly
+            ? "정지 화면의 수업 메뉴에서 담기를 선택하세요. 기본 키는 Ctrl+Enter입니다."
+            : "세션 기록 중 판서를 하면 그 화면이 장면으로 추가됩니다.");
     }
 
     internal void DrawingChanged(Scene s)
@@ -231,7 +235,7 @@ public sealed partial class SessionWindow : Window
         {
             var visible = _project?.Scenes ?? [];
             if (_student) visible = visible.Where(s => !s.Excluded).ToList();
-            _scenes.Bind(visible, _project != null && _project.Folder == _boundFolder);
+            _scenes.Bind(visible, _project != null && _project.Folder == _boundFolder, _student);
             _boundFolder = _project?.Folder;
             _shown = Stamp();
         }

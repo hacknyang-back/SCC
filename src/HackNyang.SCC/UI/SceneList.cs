@@ -23,6 +23,7 @@ internal sealed class SceneList : ListBox
     private readonly HashSet<Scene> _queued = new();
     private bool _running;
     private int _width = 104;
+    private bool _student;
 
     public SceneList()
     {
@@ -39,8 +40,10 @@ internal sealed class SceneList : ListBox
 
     public HashSet<Scene> Selection => SelectedItems.Cast<Scene>().ToHashSet();
 
-    public void Bind(IReadOnlyList<Scene> scenes, bool sameProject)
+    public void Bind(IReadOnlyList<Scene> scenes, bool sameProject, bool student = false)
     {
+        bool changedMode = _student != student;
+        _student = student;
         var offset = sameProject ? Viewport?.VerticalOffset ?? 0 : 0;
         var keys = Selection.Select(s => s.ProjectFolder).ToHashSet();
         bool first = !sameProject || Items.Count == 0;
@@ -50,7 +53,17 @@ internal sealed class SceneList : ListBox
             ItemsSource = scenes.ToList();
             if (first && Items.Count > 0) SelectedIndex = 0;
             else if (sameProject) SetSelectedItems(scenes.Where(s => keys.Contains(s.ProjectFolder)));
-            Viewport?.ScrollToVerticalOffset(offset);
+            if (!changedMode) Viewport?.ScrollToVerticalOffset(offset);
+        }
+        if (changedMode && Items.Count > 0)
+        {
+            if (student && SelectedItems.Count != 1)
+            {
+                var keep = SelectedItem ?? Items[0];
+                UnselectAll();
+                SelectedItem = keep;
+            }
+            if (SelectedItem is { } chosen) ScrollIntoView(chosen);
         }
         RefreshRows();
     }
@@ -114,7 +127,9 @@ internal sealed class SceneList : ListBox
     public void RefreshRow(Scene scene)
     {
         if (!_rows.TryGetValue(scene, out var row)) return;
-        row.Title.Text = $"{scene.Order + 1}. {(string.IsNullOrWhiteSpace(scene.Title) ? "제목 없음" : scene.Title)}";
+        int number = (_student ? Items.IndexOf(scene) : scene.Order) + 1;
+        string title = string.IsNullOrWhiteSpace(scene.Title) ? (_student ? $"단계 {number}" : "제목 없음") : scene.Title.Trim();
+        row.Title.Text = $"{number}. {title}";
         row.Info.Text = (scene.Excluded ? "교재 제외 · " : "") + (scene.HasMasks ? "가리기 · " : "") + $"판서 {scene.State.Objects.Count} · {scene.CapturedAt:HH:mm:ss}";
         row.Info.SetResourceReference(TextBlock.ForegroundProperty, scene.Excluded ? "Scc.Warn" : "Scc.SubText");
         row.Image.Opacity = scene.Excluded ? 0.55 : 1;

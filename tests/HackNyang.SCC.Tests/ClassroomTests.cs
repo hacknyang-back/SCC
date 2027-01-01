@@ -51,6 +51,37 @@ public class ClassroomTests
     });
 
     [Fact]
+    public void Student_filter_renumbers_scenes_and_reveals_selection_in_both_modes() => Sta.Run(() =>
+    {
+        var scenes = Enumerable.Range(0, 300).Select(i => new Scene { ProjectFolder = $"s{i}", Order = i, Title = $"장면 {i}", Excluded = i % 10 == 0 }).ToList();
+        var list = new UI.SceneList();
+        var host = new System.Windows.Controls.Grid { Children = { list } };
+        void Layout()
+        {
+            host.Measure(new System.Windows.Size(290, 410));
+            host.Arrange(new System.Windows.Rect(0, 0, 290, 410));
+            host.UpdateLayout();
+            host.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+            host.UpdateLayout();
+        }
+        list.ApplyTemplate();
+        list.Bind(scenes, false);
+        Layout();
+        list.SelectedItem = scenes[155];
+        list.ScrollIntoView(scenes[155]);
+        Layout();
+        foreach (bool student in new[] { true, false })
+        {
+            list.Bind(scenes.Where(x => !student || !x.Excluded).ToList(), true, student);
+            Layout();
+            Assert.Same(scenes[155], list.SelectedItem);
+            var item = list.ItemContainerGenerator.ContainerFromItem(scenes[155]);
+            Assert.NotNull(item);
+            Assert.StartsWith(student ? "140. 장면 155" : "156. 장면 155", System.Windows.Automation.AutomationProperties.GetName(item));
+        }
+    });
+
+    [Fact]
     public void Gdi_padding_is_not_opacity_and_original_is_independent_of_buffer() => Sta.Run(() =>
     {
         using var dir = new TempDir();

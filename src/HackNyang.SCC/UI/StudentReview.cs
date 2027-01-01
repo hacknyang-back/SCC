@@ -17,7 +17,9 @@ namespace HackNyang.SCC.UI;
 public sealed partial class SessionWindow
 {
     private bool _student, _steps = true;
-    private Button _modeButton = null!;
+    private Button _modeButton = null!, _reviewButton = null!;
+    private StackPanel _orderButtons = null!;
+    private TextBlock _selectionHint = null!;
     private CancellationTokenSource? _cancel;
     private readonly Dictionary<Scene, (int Revision, bool Steps)> _reviewed = new();
     private (Scene Scene, bool Excluded)[]? _undoBatch;
@@ -33,6 +35,9 @@ public sealed partial class SessionWindow
     private void ToggleStudent()
     {
         _student = !_student;
+        _orderButtons.Visibility = _student ? Visibility.Collapsed : Visibility.Visible;
+        _selectionHint.Text = _student ? "교재 순서 · 포함한 장면만 표시" : "Ctrl 여러 장 · Shift 범위 · Ctrl+A 전체";
+        _reviewButton.Content = _student ? "편집으로 복귀" : "학생이 볼 모습";
         RefreshScenes();
         _status.Text = _student && _project != null ? Summary(_project) + " · Esc 편집" : "편집 화면";
     }

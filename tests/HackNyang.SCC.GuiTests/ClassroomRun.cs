@@ -122,6 +122,23 @@ public sealed class ClassroomRun
             Assert.Equal(full ? 6 : 2, read.Scenes.Count);
             Assert.Equal(0, read.Unreadable);
             Assert.Equal(read.Scenes.Count, read.Scenes.DistinctBy(s => s.Id).Count());
+            // 강의실에서 마지막으로 남긴 장면이 포함 필터 전후 같은 대상인지 확인한다.
+            var manager = _f.Ui(() =>
+            {
+                _f.App.OpenSessionManager(project.Folder);
+                return Field<SessionWindow>(_f.App, "_sessionWindow")!;
+            });
+            var scenes = _f.Ui(() => Field<ListBox>(manager, "_scenes")!);
+            Assert.True(Wait(() => _f.Ui(() => scenes.IsLoaded && scenes.Items.Count == read.Scenes.Count)));
+            _f.Ui(() =>
+            {
+                scenes.SelectedIndex = scenes.Items.Count - 1;
+                Call(manager, "ToggleStudent");
+            });
+            Assert.True(Wait(() => _f.Ui(() => scenes.SelectedItem is Scene selected &&
+                selected.Id == read.Scenes[^1].Id && scenes.ItemContainerGenerator.ContainerFromItem(selected) != null)));
+            Record(cycles, "review", 0, 0);
+            _f.Ui(() => { Call(manager, "ToggleStudent"); manager.Close(); });
             var result = _f.Ui(() => Exporter.ExportStudent("실습", read.Scenes, Path.Combine(_f.Root, "out"), true, true));
             Assert.Equal(read.Scenes.Count, result.Scenes);
             _f.Ui(() => _f.App.Recall.Clear());

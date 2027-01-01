@@ -124,6 +124,14 @@ public sealed class GuidedLessonTests
             Assert.Contains("HTML 270", status);
             Assert.DoesNotContain("PRIVATE-NOTE", status);
         });
+        Assert.True(Wait(() => _f.Ui(() =>
+        {
+            if (list.ItemContainerGenerator.ContainerFromItem(p.Scenes[155]) is not ListBoxItem item) return false;
+            string name = System.Windows.Automation.AutomationProperties.GetName(item);
+            return item.IsVisible && name.StartsWith("140. 장면 155") &&
+                ((IDictionary)Value(list, "_cache")!).Contains(p.Scenes[155]);
+        })), "필터 후 교재 140번 행과 선택이 보여야 합니다.");
+        Thread.Sleep(300);
         _f.Shot("student-review");
         Input.Keys(Input.Esc);
         Assert.True(Wait(() => _f.Ui(() => list.Items.Count == 300 && w.IsVisible)));
