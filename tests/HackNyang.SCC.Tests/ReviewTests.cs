@@ -42,6 +42,53 @@ public class ReviewTests
     });
 
     [Fact]
+    public void Duplicate_titles_follow_the_final_png_by_number_even_with_multiline_fences() => Sta.Run(() =>
+    {
+        using var dir = new TempDir();
+        Scene Make(Color color, string tag)
+        {
+            var s = new Scene
+            {
+                Image = Img.Solid(96, 60, color), Title = "적용 확인 & 점검",
+                Description = $"한글 {tag} <결과>", Command = $"echo '{tag}'\necho '```' '~~~~'",
+                Notes = "PRIVATE-LECTURER", ProjectFolder = Path.Combine(dir.Path, "PRIVATE-FOLDER")
+            };
+            s.Apply(x => x.Objects.Add(new LineAnnot { P1 = new(10, 10), P2 = new(42, 30) }));
+            return s;
+        }
+        var scenes = new[] { Make(Colors.White, "두 번째"), Make(Colors.Bisque, "첫 번째") };
+        var result = Exporter.ExportStudent("실습", scenes, Path.Combine(dir.Path, "out"), true, true);
+        var html = File.ReadAllText(Path.Combine(result.Folder, "index.html"));
+        var md = File.ReadAllText(Path.Combine(result.Folder, "README.md")).Replace("\r", "");
+        Assert.DoesNotContain("PRIVATE-", md + html);
+        var json = html.Split("var DATA = ")[1].Split('\n')[0].TrimEnd('\r', ';');
+        using var data = System.Text.Json.JsonDocument.Parse(json);
+        Assert.Equal(2, data.RootElement.GetArrayLength());
+        Assert.Equal(4, result.Images);
+        int at = 0;
+        for (int i = 0; i < 2; i++)
+        {
+            var scene = scenes[i];
+            var record = data.RootElement[i];
+            var name = $"images/{i + 1:000}.png";
+            Assert.Equal(scene.Title, record.GetProperty("title").GetString());
+            Assert.Equal(scene.Description, record.GetProperty("description").GetString());
+            Assert.Equal(scene.Command, record.GetProperty("command").GetString());
+            Assert.Equal(name, record.GetProperty("final").GetString());
+            Assert.Equal(name, record.GetProperty("frames")[1].GetString());
+            foreach (string term in new[] { $"## {i + 1}. {scene.Title}", scene.Description.Replace("<", @"\<"),
+                $"~~~~~\n{scene.Command}\n~~~~~", $"![{scene.Title}]({name})" })
+            {
+                int found = md.IndexOf(term, at, StringComparison.Ordinal);
+                Assert.True(found >= at, term);
+                at = found + term.Length;
+            }
+            var image = SceneSerializer.LoadPng(Path.Combine(result.Folder, name));
+            Assert.Equal(i == 0 ? Colors.White : Colors.Bisque, Img.At(image, 80, 40));
+        }
+    });
+
+    [Fact]
     public void No_foreign_images_or_active_links_in_student_data()
     {
         var item = new Exporter.StudentScene { Title = "제목", Description = "![링크](https://example.test/)", Final = "images/001.png" };
