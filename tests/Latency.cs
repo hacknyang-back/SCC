@@ -60,7 +60,7 @@ public sealed class Latency(AppFixture f)
         f.Reset();
         var pictures = Path.Combine(f.Root, "pics");
         Directory.CreateDirectory(pictures);
-        File.WriteAllText(report, "iteration,dispatchMs,captureMs,prepareMs,contentMs,requestMs,redMs,copyMs,pngMs,focusMs,formats\n");
+        File.WriteAllText(report, "iteration,dispatchMs,captureMs,prepareMs,contentMs,requestMs,redMs,copyMs,pngMs,focusMs,closingMs,closedMs,finishedMs,formats\n");
         for (int i = 1; i <= 5; i++)
         {
             f.FocusTarget();
@@ -71,9 +71,12 @@ public sealed class Latency(AppFixture f)
             Press(Input.Ctrl, Input.Shift, 0x71);
             Until("content", () => Interlocked.Read(ref AppController.ProbeRendered) != 0);
             var freeze = f.Freeze!;
-            long request = 0;
+            long request = 0, closing = 0, closed = 0, finished = 0;
             f.Ui(() =>
             {
+                freeze.Closing += (_, _) => Interlocked.Exchange(ref closing, Stopwatch.GetTimestamp());
+                freeze.Closed += (_, _) => Interlocked.Exchange(ref closed, Stopwatch.GetTimestamp());
+                freeze.Finished += _ => Interlocked.Exchange(ref finished, Stopwatch.GetTimestamp());
                 void Frame(object? sender, EventArgs args)
                 {
                     CompositionTarget.Rendering -= Frame;
@@ -123,11 +126,12 @@ public sealed class Latency(AppFixture f)
             Press(Input.Esc);
             Until("return", () => NativeMethods.GetForegroundWindow() == target && f.Freeze == null);
             long back = Stopwatch.GetTimestamp();
+            Assert.True(escape <= closing && closing <= closed && closed <= finished && finished <= back);
             Assert.Empty(Directory.GetFiles(f.Root, "original.png", SearchOption.AllDirectories));
             f.AssertNoErrors();
             double Ms(long a, long b) => Stopwatch.GetElapsedTime(a,b).TotalMilliseconds;
             var start = AppController.ProbeStart;
-            File.AppendAllText(report, FormattableString.Invariant($"{i},{Ms(key,start):F3},{Ms(start,AppController.ProbeCapture):F3},{Ms(AppController.ProbeCapture,AppController.ProbePrepared):F3},{Ms(start,AppController.ProbeRendered):F3},{Ms(down,request):F3},{Ms(down,red):F3},{Ms(copy,copied):F3},{Ms(save,saved):F3},{Ms(escape,back):F3},{formats}\n"));
+            File.AppendAllText(report, FormattableString.Invariant($"{i},{Ms(key,start):F3},{Ms(start,AppController.ProbeCapture):F3},{Ms(AppController.ProbeCapture,AppController.ProbePrepared):F3},{Ms(start,AppController.ProbeRendered):F3},{Ms(down,request):F3},{Ms(down,red):F3},{Ms(copy,copied):F3},{Ms(save,saved):F3},{Ms(escape,back):F3},{Ms(escape,closing):F3},{Ms(escape,closed):F3},{Ms(escape,finished):F3},{formats}\n"));
         }
     }
 }
