@@ -62,6 +62,7 @@ public sealed class ClassroomRun
         try
         {
             int cycles = full ? 100 : 2;
+            int warmedGdi = 0;
             for (int i = 0; i < cycles; i++)
             {
                 if (i == 50) { Until(50); Record(i,"break",0,0); }
@@ -112,6 +113,7 @@ public sealed class ClassroomRun
                 Input.Keys(Input.Esc);
                 Assert.True(Wait(() => _f.Freeze == null && _f.Ui(() => NativeMethods.GetForegroundWindow() == _f.TargetHandle)));
                 Record(i + 1,"lesson",freeze,watch.ElapsedMilliseconds);
+                if (i == 9) warmedGdi = GetGuiResources(proc.Handle, 0);
                 _f.AssertNoErrors();
             }
             Until(110);
@@ -148,6 +150,8 @@ public sealed class ClassroomRun
             Assert.Equal(0, letters);
             _f.AssertNoErrors();
             Record(cycles, "idle", 0, 0);
+            // 수업 중 150회 복사할 때 150개씩 늘던 비트맵이 정리 뒤에도 남으면 실패시킨다.
+            if (full) Assert.InRange(GetGuiResources(proc.Handle, 0), 1, warmedGdi + 16);
         }
         finally
         {
