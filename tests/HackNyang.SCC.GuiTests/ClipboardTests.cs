@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using HackNyang.SCC.Annotation;
 using Xunit;
 using static HackNyang.SCC.GuiTests.AppFixture;
 
@@ -15,6 +16,72 @@ public sealed class ClipboardTests(AppFixture fixture)
     [DllImport("user32.dll")] private static extern int GetGuiResources(IntPtr process, int kind);
     [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr window);
     [DllImport("user32.dll")] private static extern bool CloseClipboard();
+
+    [DllImport("user32.dll")] private static extern IntPtr GetClipboardData(uint format);
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr data);
+    [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr data);
+    [DllImport("kernel32.dll")] private static extern nuint GlobalSize(IntPtr data);
+
+    // CF_BITMAP의 WPF 변환뿐 아니라 Windows가 제공하는 DIB와 DIBV5에서도 보호를 검산한다.
+    [Fact]
+    public void Clipboard_bitmap_and_both_synthesized_DIBs_have_identical_protected_pixels()
+    {
+        fixture.Reset();
+        fixture.Ui(() =>
+        {
+            foreach (int secret in new[] { 0xFF00FF, 0x00FF00 })
+            {
+                var pixels = new int[80 * 50];
+                Array.Fill(pixels, 0x2468AC);
+                for (int y = 10; y < 20; y++) Array.Fill(pixels, secret, y * 80 + 20, 30);
+                var src = BitmapSource.Create(80, 50, 96, 96, PixelFormats.Bgr32, null, pixels, 320);
+                var state = new SceneState();
+                state.Objects.Add(new RedactAnnot { Rect = new(20,10,30,10), Color = "#121212" });
+                Assert.True(fixture.App.CopyImage(Renderer.Flatten(src, state), out var error), error);
+                var bmp = Clipboard.GetImage();
+                Assert.NotNull(bmp);
+                new FormatConvertedBitmap(bmp, PixelFormats.Bgr32, null, 0).CopyPixels(pixels, 320, 0);
+                for (int j = 0; j < pixels.Length; j++) Assert.Equal(Expected(j%80, j/80), pixels[j] & 0xFFFFFF);
+                Assert.True(OpenClipboard(IntPtr.Zero));
+                try { CheckDib(8); CheckDib(17); }
+                finally { CloseClipboard(); }
+            }
+        });
+
+        static int Expected(int x, int y) => x >= 20 && x < 50 && y >= 10 && y < 20 ? 0x121212 : 0x2468AC;
+        static void CheckDib(uint format)
+        {
+            var data = GetClipboardData(format);
+            Assert.NotEqual(IntPtr.Zero, data);
+            int length = checked((int)GlobalSize(data));
+            Assert.InRange(length, 40, 100000);
+            var ptr = GlobalLock(data);
+            Assert.NotEqual(IntPtr.Zero, ptr);
+            try
+            {
+                int header = Marshal.ReadInt32(ptr);
+                Assert.InRange(header, 40, 124);
+                Assert.Equal(80, Marshal.ReadInt32(ptr,4));
+                int height = Marshal.ReadInt32(ptr,8);
+                Assert.Equal(50, Math.Abs(height));
+                int bpp = Marshal.ReadInt16(ptr,14);
+                Assert.True(bpp == 24 || bpp == 32);
+                int compression = Marshal.ReadInt32(ptr,16);
+                Assert.True(compression == 0 || compression == 3);
+                int offset = header == 40 && compression == 3 ? 52 : header;
+                int stride = 80 * (bpp / 8);
+                Assert.True(length >= offset + stride * 50);
+                for (int y = 0; y < 50; y++)
+                for (int x = 0; x < 80; x++)
+                {
+                    int pos = offset + stride * (height < 0 ? y : 49 - y) + x * (bpp / 8);
+                    int color = Marshal.ReadByte(ptr,pos) | (Marshal.ReadByte(ptr,pos+1) << 8) | (Marshal.ReadByte(ptr,pos+2) << 16);
+                    Assert.Equal(Expected(x,y),color);
+                }
+            }
+            finally { GlobalUnlock(data); }
+        }
+    }
 
     [Fact]
     public void Repeated_copy_keeps_orientation_and_releases_bitmaps_even_when_busy()
