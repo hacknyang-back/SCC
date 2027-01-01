@@ -190,6 +190,9 @@ internal static class Input
         keybd_event(0x10, 0, 0, IntPtr.Zero);
         try { Down(); } finally { keybd_event(0x10, 0, 2, IntPtr.Zero); }
     }
+    public static void Hold(byte key) => keybd_event(key, 0, 0, IntPtr.Zero);
+    public static void Release(byte key) => keybd_event(key, 0, 2, IntPtr.Zero);
+
     public static void Keys(params byte[] vk)
     {
         foreach (var k in vk) { keybd_event(k, 0, 0, IntPtr.Zero); Thread.Sleep(20); }

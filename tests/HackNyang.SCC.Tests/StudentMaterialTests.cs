@@ -57,6 +57,7 @@ public class StudentMaterialTests
             if (name.EndsWith(".png"))
             {
                 Assert.StartsWith("images/001", name);
+                AssertOnlyImageChunks(file);
                 Assert.False(Img.ContainsColor(SceneSerializer.LoadPng(file), Colors.Magenta));
                 continue;
             }
@@ -74,6 +75,24 @@ public class StudentMaterialTests
             }
         }
     });
+
+    // 디코더가 버릴 수 있는 PNG 텍스트, 경로, EXIF, 끝에 덧붙인 데이터도 확인한다.
+    private static void AssertOnlyImageChunks(string path)
+    {
+        var data = File.ReadAllBytes(path);
+        int offset = 8;
+        string type;
+        do
+        {
+            int size = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(offset, 4));
+            Assert.InRange(size, 0, data.Length - offset - 12);
+            type = System.Text.Encoding.ASCII.GetString(data, offset + 4, 4);
+            Assert.Contains(type, new[] { "IHDR", "sRGB", "pHYs", "IDAT", "IEND" });
+            offset += size + 12;
+        }
+        while (type != "IEND");
+        Assert.Equal(data.Length, offset);
+    }
 
     [Fact]
     public void Export_does_not_mix_with_a_folder_created_during_writing() => Sta.Run(() =>
