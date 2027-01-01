@@ -11,13 +11,8 @@ namespace HackNyang.SCC.Native;
 /// <summary>합성을 마친 그림 하나만 즉시 게시한다. 성공하면 Windows가, 실패하면 이 메서드가 메모리를 반환한다.</summary>
 internal static class ImageClipboard
 {
-    private const uint CF_DIB = 8;
-    private const uint GMEM_MOVEABLE = 2, GMEM_ZEROINIT = 0x40;
+    private const uint CF_BITMAP = 2;
 
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr GlobalAlloc(uint flags, nuint bytes);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr GlobalLock(IntPtr memory);
-    [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr memory);
-    [DllImport("kernel32.dll")] private static extern IntPtr GlobalFree(IntPtr memory);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(IntPtr owner);
     [DllImport("user32.dll")] private static extern bool CloseClipboard();
     [DllImport("user32.dll", SetLastError = true)] private static extern bool EmptyClipboard();
@@ -29,25 +24,19 @@ internal static class ImageClipboard
         if (source.Format != PixelFormats.Bgr32 && source.Format != PixelFormats.Bgra32)
             source = new FormatConvertedBitmap(source, PixelFormats.Bgr32, null, 0);
         int stride = checked(source.PixelWidth * 4), size = checked(stride * source.PixelHeight);
-        int header = Marshal.SizeOf<NativeMethods.BITMAPINFOHEADER>();
-        var data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, checked((nuint)(header + size)));
-        if (data == IntPtr.Zero) throw new Win32Exception();
+        var header = new NativeMethods.BITMAPINFOHEADER
+        {
+            biSize = Marshal.SizeOf<NativeMethods.BITMAPINFOHEADER>(),
+            biWidth = source.PixelWidth, biHeight = -source.PixelHeight,
+            biPlanes = 1, biBitCount = 32, biSizeImage = size,
+        };
+        // CF_BITMAP으로 게시해야 WPF가 GetImage에서 인식한다. 위에서 아래로 된 32비트 DIB 한 장만 만든다.
+        var data = NativeMethods.CreateDIBSection(IntPtr.Zero, ref header, 0, out var pixels, IntPtr.Zero, 0);
+        if (data == IntPtr.Zero) throw new OutOfMemoryException("그림을 복사할 메모리가 부족합니다.");
         try
         {
-            // 기존 내용을 비우기 전에 변환을 마친다. 위에서 아래 순서인 32비트 BI_RGB.
-            var ptr = GlobalLock(data);
-            if (ptr == IntPtr.Zero) throw new Win32Exception();
-            try
-            {
-                Marshal.StructureToPtr(new NativeMethods.BITMAPINFOHEADER
-                {
-                    biSize = header, biWidth = source.PixelWidth, biHeight = -source.PixelHeight,
-                    biPlanes = 1, biBitCount = 32, biSizeImage = size,
-                }, ptr, false);
-                source.CopyPixels(Int32Rect.Empty, ptr + header, size, stride);
-                Annotation.PixelTools.MakeOpaque(ptr + header, size);
-            }
-            finally { GlobalUnlock(data); }
+            source.CopyPixels(Int32Rect.Empty, pixels, size, stride);
+            Annotation.PixelTools.MakeOpaque(pixels, size);
 
             // 다른 앱이 잠시 사용하는 경우에만 재시도한다. 변환과 할당은 한 번만 한다.
             for (int attempt = 0; !OpenClipboard(owner); attempt++)
@@ -57,11 +46,11 @@ internal static class ImageClipboard
             }
             try
             {
-                if (!EmptyClipboard() || SetClipboardData(CF_DIB, data) == IntPtr.Zero) throw new Win32Exception();
+                if (!EmptyClipboard() || SetClipboardData(CF_BITMAP, data) == IntPtr.Zero) throw new Win32Exception();
                 data = IntPtr.Zero;
             }
             finally { CloseClipboard(); }
         }
-        finally { if (data != IntPtr.Zero) GlobalFree(data); }
+        finally { if (data != IntPtr.Zero) NativeMethods.DeleteObject(data); }
     }
 }
