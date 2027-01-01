@@ -31,7 +31,7 @@ jobs:
           retention-days: 14
 
   crossover:
-    if: contains(github.event.head_commit.message, '[classroom-120]')
+    if: contains(github.event.head_commit.message, '[classroom-120]') || contains(github.event.head_commit.message, '[crossover]')
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -53,9 +53,11 @@ jobs:
             git archive $ref --output="$label.zip"
             if ($LASTEXITCODE) { throw 'archive' }
             Expand-Archive -LiteralPath "$label.zip" -DestinationPath "$label"
-            & "./$label/build.ps1" -SkipTests
+            try { & "./$label/build.ps1" -SkipTests }
+            finally { Set-Location -LiteralPath $env:GITHUB_WORKSPACE }
             if ($LASTEXITCODE) { throw 'build' }
             $path = (Get-ChildItem "./$label/artifacts/*/HackNyang.SCC.exe").FullName
+            if (!$path) { throw "missing $label executable" }
             $targets += "$label=$path"
           }
           ./tests/measure.ps1 -Exe $targets -Rounds 7 -Out real.json
