@@ -40,6 +40,7 @@ internal static partial class Program
         if (args is ["--compare", var before, var after]) { Compare(before, after); return 0; }
         try
         {
+            if (args is ["--boundary", var testRoot, var boundary]) { Boundary(testRoot, boundary); return 0; }
             if (Arg("--repeat-class") is { } csv) { RepeatClass(csv); return 0; }
             if (Arg("--sample") is { } root) { ComposeSample(root); return 0; }
             if (args.Contains("--layout"))

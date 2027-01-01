@@ -39,6 +39,26 @@ public class SessionWriteTests
     }
 
     [Fact]
+    public async Task Import_is_lazy_independent_and_does_not_duplicate_or_take_the_old_notes()
+    {
+        using var dir = new TempDir();
+        var original = LectureSession.Create(dir.Path);
+        var s = ProtectionTests.Private(Colors.Blue);
+        s.Notes = "private";
+        original.Track(s);
+        var source = LectureSession.Open(original.Folder).Scenes.Single();
+        var target = LectureSession.SelectedOnly(dir.Path);
+        var copy = target.Collect(source, false);
+        Assert.Same(copy, target.Collect(source, false));
+        Assert.True(copy.Pixels.IsSettled);
+        Assert.Empty(copy.Notes);
+        Assert.NotEqual(source.ProjectFolder, copy.ProjectFolder);
+        await target.FlushAsync();
+        Assert.Single(LectureSession.Open(target.Folder).Scenes);
+        Assert.Equal("private", LectureSession.Open(original.Folder).Scenes.Single().Notes);
+    }
+
+    [Fact]
     public async Task One_blocked_scene_does_not_delay_later_strokes()
     {
         using var dir = new TempDir();

@@ -1077,6 +1077,7 @@ public sealed partial class FreezeWindow : Window
 
     private void RunAction(string action)
     {
+        if (_closing || _dragging) return;
         switch (action)
         {
             case "lesson": LessonMenu(); break;
@@ -1161,6 +1162,8 @@ public sealed partial class FreezeWindow : Window
 
     private void CopyRegion(RectD r)
     {
+        if (_scene.State.Crop is { } crop && crop.Intersect(r).IsEmpty)
+        { ShowToast("자른 범위 안에서 선택하세요", 1.6); return; }
         var part = Renderer.Flatten(_scene.Image, _scene.DisplayState(_sceneView.HideInk), region: r);
         if (_host.CopyImage(part, out var err)) ShowToast($"선택 영역 {part.PixelWidth}×{part.PixelHeight} 을 복사했습니다", 1.4);
         else ShowToast("복사 실패: " + err, 3);

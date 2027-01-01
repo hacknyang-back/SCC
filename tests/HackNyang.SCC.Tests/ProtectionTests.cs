@@ -53,6 +53,15 @@ public class ProtectionTests
     });
 
     [Fact]
+    public void Mosaic_does_not_sample_outside_crop() => Sta.Run(() =>
+    {
+        var state = new SceneState { Crop = new(20, 0, 40, 40), Objects =
+            { new MosaicAnnot { Rect = new(10, 5, 20, 30), Block = 20 } } };
+        var image = Img.Solid(60, 40, Colors.White, new Int32Rect(0, 0, 20, 40), Colors.Magenta);
+        Assert.True(Scene.SamePixels(Img.Solid(40, 40, Colors.White), Renderer.Flatten(image, state)));
+    });
+
+    [Fact]
     public void Every_reopened_review_frame_is_independent_of_secret_pixels() => Sta.Run(() =>
     {
         using var temp = new TempDir();

@@ -77,6 +77,7 @@ public sealed partial class FreezeWindow
 
     private void ToggleBoard(bool light)
     {
+        if (_dragging || _panning) return;
         FinishInput();
         if (_behind != null && _scene == (light ? _light : _dark)) { RestoreBoard(); return; }
         if (_behind == null)

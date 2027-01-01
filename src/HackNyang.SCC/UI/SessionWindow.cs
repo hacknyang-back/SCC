@@ -219,8 +219,9 @@ public sealed partial class SessionWindow : Window
     internal void DrawingChanged(Scene s)
     {
         if (_project?.Contains(s) != true) return;
+        _cancel?.Cancel();
         _scenes.RefreshRow(s);
-        if (_scenes.SelectedItem == s) _detail.Content = Empty("장면 편집 중", "편집을 마치면 최신 장면으로 갱신됩니다.");
+        if (_scenes.SelectedItem == s && _detail.Content is StackPanel) _detail.Content = Empty("장면 편집 중", "편집을 마치면 최신 장면으로 갱신됩니다.");
     }
 
     private void RefreshScenes()
@@ -429,6 +430,7 @@ public sealed partial class SessionWindow : Window
         if (_project == null) return;
         if (SaveCurrent() is { } problem) { _status.Text = "미저장 · 다시 시도하세요 · " + problem; return; }
         var scenes = _project.Scenes.Where(s => !s.Excluded).ToList();
+        if (_app.EditingSelection(scenes)) { _status.Text = "판서 편집을 마친 뒤 내보내세요."; return; }
         if (scenes.Count == 0) { _status.Text = "내보낼 장면이 없습니다(모두 제외됨)."; return; }
         var owner = _project;
         var approved = Stamp();
@@ -449,7 +451,7 @@ public sealed partial class SessionWindow : Window
         catch (Exception ex) { _status.Text = "저장 위치 선택 실패: " + ex.Message; return; }
         if (owner != _project || approved != Stamp()) { _status.Text = "강의가 바뀌어 다시 검토해야 합니다."; return; }
         // 원본 프로젝트 폴더 안에는 만들지 않는다.
-        if (IsInside(dlg.FolderName, _project.Folder))
+        if (IsInside(dlg.FolderName, _project.Folder) || IsInside(dlg.FolderName, _app.ProjectsRoot))
         {
             _status.Text = "프로젝트 폴더 밖의 위치를 고르세요.";
             return;
@@ -524,7 +526,7 @@ public sealed partial class SessionWindow : Window
                             if (_cancel == source) _status.Text = $"내보내는 중 {n}/{all} · Esc 취소";
                         }), steps, source.Token, commit => Dispatcher.Invoke(() =>
                         {
-                            if (_project != owner || _app.ShuttingDown) throw new OperationCanceledException();
+                            if (_project != owner || _app.ShuttingDown || _app.EditingSelection(scenes)) throw new OperationCanceledException();
                             batch.Publish(commit);
                         })));
                 }

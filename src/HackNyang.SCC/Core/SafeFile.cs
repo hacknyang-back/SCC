@@ -12,10 +12,10 @@ internal static class SafeFile
 {
     public static void Write(string path, Action<Stream> write)
     {
-        var tmp = path + ".tmp";
+        var tmp = Path.Combine(Path.GetDirectoryName(path) ?? "", ".scc-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
-            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 write(fs);
                 fs.Flush(true); // 이름부터 바뀌고 내용은 아직 메모리에만 있는 순간에 전원이 나가면 빈 파일이 남는다

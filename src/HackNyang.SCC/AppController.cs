@@ -184,6 +184,8 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     /// <summary>강의 화면을 덮는 창이 떠 있다. 이때 확인 창을 띄우면 그 창까지 잠긴다.</summary>
     public bool OverlayOpen => _busy || _freeze != null || _live != null || _app.Windows.OfType<CompareWindow>().Any();
 
+    internal bool EditingSelection(List<Scene> scenes) => _freeze != null && scenes.Contains(_freeze.CurrentScene);
+
     public void Notify(string title, string text) => _tray?.Balloon(title, text);
 
     public void Exit()
@@ -404,13 +406,14 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
                 WritePending(Session);
             }
         }
-        SaveSoon();
+        if (scene == _editScene || Session?.Contains(scene) == true) SaveSoon();
     }
 
     public string Collect(Scene source, bool separate)
     {
         if (Session is not { } session) return "세션 관리에서 먼저 기록을 시작하세요";
         var selected = session.Collect(source, separate);
+        if (selected != source && !selected.Pixels.IsSettled) PixelTools.RunInBackground(selected.Pixels.Settle);
         WritePending(session);
         return selected.Dirty ? "교재에 담는 중" : "이미 담은 장면입니다";
     }

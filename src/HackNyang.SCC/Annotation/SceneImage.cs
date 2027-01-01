@@ -88,12 +88,25 @@ public sealed class SceneImage
                 try
                 {
                     using var fs = new FileStream(_file!, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    image = PixelTools.Decode(fs);
+                    var frame = PixelTools.OpenPng(fs, BitmapCreateOptions.PreservePixelFormat);
+                    if (frame.PixelWidth != Width || frame.PixelHeight != Height)
+                        throw new InvalidDataException("열어 둔 원본의 크기가 달라졌습니다.");
+                    image = PixelTools.Copy(frame);
                 }
                 catch (Exception ex) { throw new IOException($"장면 원본을 읽지 못했습니다: {_file}", ex); }
             }
             _recent = new WeakReference<BitmapSource>(image);
             return image;
+        }
+    }
+
+    // 다른 프로젝트의 파일을 덮어쓰지 않고, 여러 장을 담아도 보이는 장면만 푼다.
+    internal SceneImage Fork()
+    {
+        lock (_gate)
+        {
+            if (_raw != null) return new SceneImage(_raw);
+            return new SceneImage(_file!, Width, Height) { _packed = _packed };
         }
     }
 

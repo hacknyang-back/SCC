@@ -366,7 +366,18 @@ public static class Renderer
         try
         {
             image.CopyPixels(part, (IntPtr)px, size, stride);
-            foreach (var m in Masks(state.Objects)) CoverPixels(px, stride, part, image, m, state.Objects);
+            foreach (var m in Masks(state.Objects))
+            {
+                // 자르기 밖 색이 모자이크 평균을 통해 안으로 섞이지 않게 한다.
+                if (m is MosaicAnnot mo && applyCrop && state.Crop is { } cut)
+                {
+                    var inside = Overlap(CoverRect(mo.Rect, image), PixelRect(cut, image));
+                    if (!inside.HasArea) continue;
+                    var clipped = new MosaicAnnot { Rect = new RectD(inside.X, inside.Y, inside.Width, inside.Height), Block = mo.Block };
+                    CoverPixels(px, stride, part, image, clipped, state.Objects);
+                }
+                else CoverPixels(px, stride, part, image, m, state.Objects);
+            }
             if (state.Objects.Any(o => !o.IsMask)) DrawOver(px, stride, part, image, state, maxVisibleAnnots);
             return PixelTools.FromMemory((IntPtr)px, part.Width, part.Height);
         }

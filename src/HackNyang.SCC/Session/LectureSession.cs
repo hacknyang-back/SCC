@@ -63,16 +63,28 @@ public sealed class LectureSession
         var s = new LectureSession(folder, doc) { ReadOnly = doc.FormatVersion > 1 };
         doc.Scenes ??= new List<string>();
         if (string.IsNullOrWhiteSpace(doc.Name)) doc.Name = Path.GetFileName(folder.TrimEnd('\\', '/'));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var dir in doc.Scenes)
         {
             // 폴더 이름만 받는다. 남에게 받은 프로젝트가 다른 위치의 파일을 가리키지 못하게 한다.
-            if (string.IsNullOrWhiteSpace(dir) || dir is "." or ".." || Path.GetFileName(dir) != dir) { Log.Warn("장면 폴더 이름이 올바르지 않음: " + dir); s.Unreadable++; continue; }
+            if (string.IsNullOrWhiteSpace(dir) || dir.EndsWith('.') || dir.EndsWith(' ') || dir.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || Path.GetFileName(dir) != dir || !seen.Add(dir)) { Log.Warn("장면 폴더 이름이 올바르지 않음: " + dir); s.Unreadable++; continue; }
             var full = Path.Combine(folder, "scenes", dir);
-            try { s.Scenes.Add(SceneSerializer.LoadFromFolder(full)); }
+            try
+            {
+                RejectLinks(full);
+                s.Scenes.Add(SceneSerializer.LoadFromFolder(full));
+            }
             catch (Exception ex) { Log.Warn($"장면 열기 실패 {dir}: {ex.Message}"); s.Unreadable++; }
         }
         for (int i = 0; i < s.Scenes.Count; i++) s.Scenes[i].Order = i;
         return s;
+    }
+
+    private static void RejectLinks(string folder)
+    {
+        foreach (var path in new[] { Path.GetDirectoryName(folder)!, folder, Path.Combine(folder, "scene.json"), Path.Combine(folder, "original.png") })
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("외부 연결이 있는 장면은 열지 않습니다.");
     }
 
     public bool Contains(Scene scene) => Scenes.Contains(scene);
@@ -119,14 +131,17 @@ public sealed class LectureSession
     internal bool ShouldRecord(Scene scene, bool onStroke) =>
         !ManualOnly && scene.Source != "board" && (scene.Kept || (onStroke && scene.HasAnnotations));
 
+    private readonly Dictionary<Scene, Scene> _collected = new();
     internal Scene Collect(Scene source, bool separate)
     {
         if (!separate && Contains(source)) return source;
+        if (!separate && _collected.TryGetValue(source, out var existing)) return existing;
         var scene = separate || source.ProjectFolder != null
-            ? new Scene { Pixels = new SceneImage(source.Image), State = source.State.Clone(), Source = source.Source,
+            ? new Scene { Pixels = source.Pixels.Fork(), State = source.State.Clone(), Source = source.Source,
                 CapturedAt = source.CapturedAt, Title = source.Title, Description = source.Description, Command = source.Command }
             : source;
         Add(scene);
+        if (source != scene && !separate) _collected[source] = scene;
         return scene;
     }
 
@@ -217,7 +232,7 @@ public sealed class LectureSession
         // 열지 못한 장면은 화면에 없으므로 원래 자리에 그대로 둔다.
         var names = new Queue<string>(Scenes.Select(s => Path.GetFileName(s.ProjectFolder!)));
         var shown = names.ToHashSet();
-        Doc.Scenes = Doc.Scenes.Select(d => shown.Contains(d) ? names.Dequeue() : d).ToList();
+        Doc.Scenes = Doc.Scenes.Select(d => shown.Remove(d) ? names.Dequeue() : d).ToList();
         _listVersion++;
         _listChanged = true; // 아래에서 한 장면을 저장하지 못해도 다음 저장 때 바꾼 순서를 쓴다
         for (int i = 0; i < Scenes.Count; i++)
