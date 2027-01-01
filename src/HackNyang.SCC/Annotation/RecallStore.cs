@@ -19,6 +19,8 @@ public sealed class RecallStore
 
     public IReadOnlyList<Scene> Scenes => _scenes;
     public event Action? Changed;
+    internal Scene? Baseline { get; set; }
+    internal long KeptBytes => _scenes.Where(s => s.Kept).Select(s => s.Pixels).Distinct().Sum(p => p.Bytes);
 
     /// <summary>
     /// 같은 픽셀의 기존 비트맵이 있으면 공유해 메모리를 줄인다. 앞 장면이 이미 압축되어 있으면 여기서 풀어 견주지 않는다.
@@ -71,6 +73,7 @@ public sealed class RecallStore
     {
         foreach (var scene in _scenes) scene.Pixels.SetInRecall(false);
         _scenes.Clear();
+        Baseline = null;
         Changed?.Invoke();
     }
 

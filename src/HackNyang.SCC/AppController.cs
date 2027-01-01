@@ -221,7 +221,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     private bool CanStartCapture()
     {
-        if (_busy) return false;
+        if (_busy || _app.Windows.OfType<CompareWindow>().Any()) return false;
         if (_freeze != null)
         {
             // 이미 판서 중이면 그 창을 앞으로.
@@ -396,7 +396,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
         if (scene.Source == "board" && Session?.Contains(scene) != true) return;
         if (scene != _editScene)
         {
-            Recall.Offer(scene, scene);
+            if (scene.Source != "board") Recall.Offer(scene, scene);
             if (Session != null && Session.ShouldRecord(scene, Settings.Session.RecordOnFirstStroke) && !Session.Contains(scene) && scene.ProjectFolder == null)
             {
                 Session.Add(scene);
@@ -596,7 +596,12 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public void OpenCompare(Scene left, Scene right, MonitorInfo monitor, IntPtr returnTo)
     {
-        try { new CompareWindow(this, left, right, monitor, returnTo).Show(); }
+        try
+        {
+            var compare = new CompareWindow(this, left, right, monitor, returnTo);
+            compare.Show();
+            _freeze?.Finish();
+        }
         catch (Exception ex)
         {
             Log.Error("비교 창을 열지 못함", ex);

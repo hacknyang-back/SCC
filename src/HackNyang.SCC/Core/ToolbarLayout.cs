@@ -31,7 +31,8 @@ internal static class ToolbarLayout
     ];
 
     public static List<ToolbarItem> Defaults() => Rows.SelectMany(row =>
-        row.Select((id, index) => new ToolbarItem(id, index == 0 && row != Rows[0]))).ToList();
+        row.Select((id, index) => new ToolbarItem(id, index == 0 && row != Rows[0])))
+        .Concat(HotkeyActions.Lesson.Where(id => id != "peek").Select(id => new ToolbarItem(id, id == "lesson", true))).ToList();
 
     public static List<ToolbarItem> Normalize(List<ToolbarItem>? items)
     {
