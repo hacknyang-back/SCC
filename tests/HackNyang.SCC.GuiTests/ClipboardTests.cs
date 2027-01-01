@@ -68,7 +68,14 @@ public sealed class ClipboardTests(AppFixture fixture)
                 Assert.True(bpp == 24 || bpp == 32);
                 int compression = Marshal.ReadInt32(ptr,16);
                 Assert.True(compression == 0 || compression == 3);
-                int offset = header == 40 && compression == 3 ? 52 : header;
+                int offset = header;
+                // Windows가 변환한 DIBV5에도 헤더 뒤 RGB 마스크 세 개가 더 붙는 경우가 있다.
+                if (compression == 3 && length >= header + 12 + 80*50*(bpp/8))
+                {
+                    int r = Marshal.ReadInt32(ptr,header), g = Marshal.ReadInt32(ptr,header+4), b = Marshal.ReadInt32(ptr,header+8);
+                    Assert.True(r == 0xFF0000 && g == 0xFF00 && b == 0xFF, $"DIB {format}: RGB masks={r:X8}/{g:X8}/{b:X8}");
+                    offset += 12;
+                }
                 int stride = 80 * (bpp / 8);
                 Assert.True(length >= offset + stride * 50);
                 int first = -1, last = -1, bad = 0, marked = 0, unknown = 0;
