@@ -60,7 +60,7 @@ public sealed class Latency(AppFixture f)
         f.Reset();
         var pictures = Path.Combine(f.Root, "pics");
         Directory.CreateDirectory(pictures);
-        File.WriteAllText(report, "iteration,dispatchMs,captureMs,prepareMs,contentMs,requestMs,redMs,copyMs,pngMs,focusMs,closingMs,closedMs,finishedMs,formats\n");
+        File.WriteAllText(report, "iteration,dispatchMs,captureMs,prepareMs,contentMs,requestMs,redMs,copyMs,pngMs,focusMs,closingMs,closedMs,finishedMs,enterMs,recallMs,saveMs,settleMs,formats\n");
         for (int i = 1; i <= 5; i++)
         {
             f.FocusTarget();
@@ -131,7 +131,7 @@ public sealed class Latency(AppFixture f)
             f.AssertNoErrors();
             double Ms(long a, long b) => Stopwatch.GetElapsedTime(a,b).TotalMilliseconds;
             var start = AppController.ProbeStart;
-            File.AppendAllText(report, FormattableString.Invariant($"{i},{Ms(key,start):F3},{Ms(start,AppController.ProbeCapture):F3},{Ms(AppController.ProbeCapture,AppController.ProbePrepared):F3},{Ms(start,AppController.ProbeRendered):F3},{Ms(down,request):F3},{Ms(down,red):F3},{Ms(copy,copied):F3},{Ms(save,saved):F3},{Ms(escape,back):F3},{Ms(escape,closing):F3},{Ms(escape,closed):F3},{Ms(escape,finished):F3},{formats}\n"));
+            File.AppendAllText(report, FormattableString.Invariant($"{i},{Ms(key,start):F3},{Ms(start,AppController.ProbeCapture):F3},{Ms(AppController.ProbeCapture,AppController.ProbePrepared):F3},{Ms(start,AppController.ProbeRendered):F3},{Ms(down,request):F3},{Ms(down,red):F3},{Ms(copy,copied):F3},{Ms(save,saved):F3},{Ms(escape,back):F3},{Ms(escape,closing):F3},{Ms(escape,closed):F3},{Ms(escape,finished):F3},{Ms(closed,AppController.ProbeLeft):F3},{Ms(AppController.ProbeLeft,AppController.ProbeRecall):F3},{Ms(AppController.ProbeRecall,AppController.ProbeSettle):F3},{Ms(AppController.ProbeSettle,AppController.ProbeReturned):F3},{formats}\n"));
         }
     }
 }
