@@ -393,6 +393,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public void OnSceneChanged(Scene scene)
     {
+        _sessionWindow?.DrawingChanged(scene);
         if (scene.Source == "board" && Session?.Contains(scene) != true) return;
         if (scene != _editScene)
         {

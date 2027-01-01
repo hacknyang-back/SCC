@@ -373,6 +373,24 @@ public static class Renderer
         finally { System.Runtime.InteropServices.NativeMemory.Free(px); }
     }
 
+    // 보호된 배경은 장면마다 한 번만 만든다. 자른 위치를 유지한 채 설명만 쌓는다.
+    internal static unsafe BitmapSource ReviewFrame(BitmapSource background, BitmapSource original, SceneState state, int count)
+    {
+        var part = state.Crop is { } c ? PixelRect(c, original) : new Int32Rect(0, 0, original.PixelWidth, original.PixelHeight);
+        if (background.PixelWidth != part.Width || background.PixelHeight != part.Height || background.Format != PixelFormats.Bgra32)
+            throw new ArgumentException("복습 배경의 크기 또는 형식이 다릅니다.");
+        int stride = checked(part.Width * 4), size = checked(stride * part.Height);
+        var ptr = (byte*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)size);
+        try
+        {
+            background.CopyPixels(Int32Rect.Empty, (IntPtr)ptr, size, stride);
+            var ink = new SceneState { Objects = state.Objects.Where(o => !o.IsMask && !o.IsShade).Take(count).ToList() };
+            DrawOver(ptr, stride, part, original, ink, count);
+            return PixelTools.FromMemory((IntPtr)ptr, part.Width, part.Height);
+        }
+        finally { System.Runtime.InteropServices.NativeMemory.Free(ptr); }
+    }
+
     /// <summary>DrawMask 와 같은 자리를 같은 색으로, 픽셀에 바로 쓴다.</summary>
     private static unsafe void CoverPixels(byte* px, int stride, Int32Rect part, BitmapSource image, Annot m, IEnumerable<Annot> all)
     {

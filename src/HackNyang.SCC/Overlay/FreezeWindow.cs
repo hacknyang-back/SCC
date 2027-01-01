@@ -305,9 +305,8 @@ public sealed partial class FreezeWindow : Window
                 dc.DrawRectangle(Renderer.Brush(ColorUtil.Opaque(r.Color)), new Pen(Brushes.White, 1 / _view.Scale), r.Rect.ToRect());
                 break;
             case MosaicAnnot m:
-                Renderer.DrawMask(dc, _scene.Image, m, _scene.State.Objects);
-                foreach (var r in _scene.State.Objects.OfType<RedactAnnot>()) Renderer.DrawMask(dc, _scene.Image, r, _scene.State.Objects); // 끄는 동안에도 가린 곳은 가려 둔다
-                dc.DrawRectangle(null, new Pen(Brushes.White, 1 / _view.Scale), m.Rect.ToRect());
+                // 확정 전에는 원본을 다시 샘플링하지 않는다. 자르기 밖의 색도 보이지 않게 한다.
+                dc.DrawRectangle(Brushes.DimGray, new Pen(Brushes.White, 1 / _view.Scale), m.Rect.ToRect());
                 break;
             case SpotlightAnnot or FocusLineAnnot:
                 Renderer.DrawShades(dc, new Rect(0, 0, _scene.PixelWidth, _scene.PixelHeight), new List<Annot> { a });
