@@ -539,21 +539,13 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public bool CopyImage(BitmapSource bmp, out string? error)
     {
-        error = null;
-        for (int i = 0; i < 6; i++)
+        try
         {
-            try
-            {
-                Clipboard.SetImage(bmp);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                error = "클립보드를 다른 프로그램이 사용 중입니다. (" + ex.Message + ")";
-                Thread.Sleep(60);
-            }
+            ImageClipboard.Write(_tray?.Handle ?? IntPtr.Zero, bmp);
+            error = null;
+            return true;
         }
-        return false;
+        catch (Exception ex) { error = ex.Message; return false; }
     }
 
     public string SaveFolder => string.IsNullOrWhiteSpace(Settings.Save.Folder) ? AppInfo.DefaultPicturesFolder : Settings.Save.Folder!;

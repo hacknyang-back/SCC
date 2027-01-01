@@ -191,14 +191,19 @@ public static class PixelTools
     /// <summary>32비트 픽셀 메모리로 불투명 비트맵을 만든다(알파를 제자리에서 255 로 맞춘다).</summary>
     public static unsafe BitmapSource FromMemory(IntPtr bits, int w, int h)
     {
-        var px = new Span<uint>((void*)bits, checked(w * h));
+        MakeOpaque(bits, checked(w * h * 4));
+        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, bits, checked(w * h * 4), w * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    internal static unsafe void MakeOpaque(IntPtr bits, int bytes)
+    {
+        var px = new Span<uint>((void*)bits, bytes / 4);
         var vec = MemoryMarshal.Cast<uint, System.Numerics.Vector<uint>>(px);
         var alpha = new System.Numerics.Vector<uint>(0xFF000000);
         for (int i = 0; i < vec.Length; i++) vec[i] |= alpha;
         for (int i = vec.Length * System.Numerics.Vector<uint>.Count; i < px.Length; i++) px[i] |= 0xFF000000;
-        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, bits, checked(w * h * 4), w * 4);
-        bmp.Freeze();
-        return bmp;
     }
 
     private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
