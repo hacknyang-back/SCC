@@ -534,7 +534,15 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
             _autoSaveFailed = problem != null;
         }
         // 판서 화면을 켠 채 장면을 오갈 때도 떠난 장면은 압축해 둔다.
-        if (!scene.Pixels.IsSettled && (Recall.Contains(scene) || Session?.Contains(scene) == true)) PixelTools.RunInBackground(scene.Pixels.Settle);
+        if (!scene.Pixels.IsSettled && (Recall.Contains(scene) || Session?.Contains(scene) == true))
+        {
+            // Esc의 창 닫기와 포커스 반납이 끝나고 나서 압축 스레드를 시작한다. 저장 예약은 위에서 이미 끝났다.
+            var pixels = scene.Pixels;
+            _app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                if (!pixels.IsSettled) PixelTools.RunInBackground(pixels.Settle);
+            }));
+        }
     }
 
     public bool CopyImage(BitmapSource bmp, out string? error)

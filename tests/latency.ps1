@@ -8,6 +8,7 @@ if ($trial) { $labels = 'candidate','trial' }
 $dir = (New-Item -ItemType Directory latency).FullName
 foreach ($label in $labels) {
     $ref = if ($label -in 'candidate','trial') { 'HEAD' } else { $label }
+    if ($trial) { $ref = '72af42e93135fca82065cffebf4a2fbf756537fe' }
     git archive $ref --output="$label.zip"
     if ($LASTEXITCODE) { throw 'archive' }
     Expand-Archive -LiteralPath "$label.zip" -DestinationPath "$label"
@@ -23,10 +24,12 @@ foreach ($label in $labels) {
     $s = $s.Replace("public void OnSceneLeft(Scene scene)`n    {","public void OnSceneLeft(Scene scene)`n    { ProbeLeft = Stopwatch.GetTimestamp();")
     $s = $s.Replace('bool saved = scene.AutoSavedPath', 'ProbeRecall = Stopwatch.GetTimestamp(); bool saved = scene.AutoSavedPath')
     $s = $s.Replace('if (!scene.Pixels.IsSettled &&', 'ProbeSettle = Stopwatch.GetTimestamp(); if (!scene.Pixels.IsSettled &&')
-    $call = 'PixelTools.RunInBackground(scene.Pixels.Settle);'
-    if (!$s.Contains($call) -or !$s.Contains('ProbeLeft = Stopwatch') -or !$s.Contains('ProbeSettle = Stopwatch')) { throw 'settle marker' }
-    $variant = if ($label -eq 'trial') { '_app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => PixelTools.RunInBackground(scene.Pixels.Settle)));' } else { $call }
-    $s = $s.Replace($call, $variant + ' ProbeReturned = Stopwatch.GetTimestamp();')
+    if ($trial -and $label -eq 'trial') {
+        $s = $s.Replace('PixelTools.RunInBackground(scene.Pixels.Settle);', '_app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => PixelTools.RunInBackground(scene.Pixels.Settle)));')
+    }
+    $end = "    }`n`n    public bool CopyImage("
+    if (!$s.Contains($end) -or !$s.Contains('ProbeLeft = Stopwatch') -or !$s.Contains('ProbeSettle = Stopwatch')) { throw 'settle marker' }
+    $s = $s.Replace($end, "        ProbeReturned = Stopwatch.GetTimestamp();`n" + $end)
     [IO.File]::WriteAllText($file, $s)
     dotnet build "./$label/tests/HackNyang.SCC.GuiTests" -c Release -v q
     if ($LASTEXITCODE) { throw 'build' }
