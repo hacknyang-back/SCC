@@ -71,13 +71,22 @@ public sealed class ClipboardTests(AppFixture fixture)
                 int offset = header == 40 && compression == 3 ? 52 : header;
                 int stride = 80 * (bpp / 8);
                 Assert.True(length >= offset + stride * 50);
+                int first = -1, last = -1, bad = 0, marked = 0, unknown = 0;
                 for (int y = 0; y < 50; y++)
                 for (int x = 0; x < 80; x++)
                 {
                     int pos = offset + stride * (height < 0 ? y : 49 - y) + x * (bpp / 8);
                     int color = Marshal.ReadByte(ptr,pos) | (Marshal.ReadByte(ptr,pos+1) << 8) | (Marshal.ReadByte(ptr,pos+2) << 16);
-                    Assert.Equal(Expected(x,y),color);
+                    if (color == 0x121212)
+                    {
+                        if (first < 0) first = y*80+x;
+                        last = y*80+x;
+                        marked++;
+                    }
+                    else if (color != 0x2468AC) unknown++;
+                    if (Expected(x,y) != color) bad++;
                 }
+                Assert.True(bad == 0, $"DIB {format}: header={header}, length={length}, bpp={bpp}, compression={compression}, height={height}, first={first}, last={last}, marked={marked}, unknown={unknown}, wrong={bad}");
             }
             finally { GlobalUnlock(data); }
         }

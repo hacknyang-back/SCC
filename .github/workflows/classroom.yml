@@ -52,7 +52,7 @@ jobs:
           SCC_CLIP_REPORT: ${{ github.workspace }}\clipboard.csv
         run: |
           Copy-Item tests/ClipboardCost.cs tests/HackNyang.SCC.GuiTests/
-          dotnet test tests/HackNyang.SCC.GuiTests -c Release --filter FullyQualifiedName~ClipboardCost
+          dotnet test tests/HackNyang.SCC.GuiTests -c Release --filter "FullyQualifiedName~ClipboardCost|FullyQualifiedName~ClipboardTests"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
