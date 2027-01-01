@@ -34,6 +34,31 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  clipboard:
+    if: contains(github.event.head_commit.message, '[clipboard]')
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - name: 그림 쓰기·형식 열거·읽기별 GDI 개체 대조
+        env:
+          SCC_CLIP_REPORT: ${{ github.workspace }}\clipboard.csv
+        run: |
+          Copy-Item tests/ClipboardCost.cs tests/HackNyang.SCC.GuiTests/
+          dotnet test tests/HackNyang.SCC.GuiTests -c Release --filter FullyQualifiedName~ClipboardCost
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: clipboard
+          path: clipboard.csv
+          if-no-files-found: error
+          retention-days: 14
+
   classroom:
     if: contains(github.event.head_commit.message, '[classroom-120]')
     runs-on: windows-latest
