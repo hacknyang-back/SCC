@@ -151,7 +151,8 @@ public sealed class SessionWindow : Window
             : Ui.Button("세션 기록 시작", _app.StartSession, primary: true, icon: "session");
         toggle.Margin = new Thickness(0);
         toggle.HorizontalAlignment = HorizontalAlignment.Stretch;
-        _sessionButton.Content = toggle;
+        _sessionButton.Content = _app.SessionActive ? toggle :
+            new StackPanel { Children = { toggle, Ui.Button("직접 담은 장면만", _app.StartSelectedSession) } };
         _projects.Items.Clear();
         var active = _app.Session?.Folder;
         var folders = LectureSession.ListProjects(_app.ProjectsRoot);
@@ -378,7 +379,7 @@ public sealed class SessionWindow : Window
                 catch (Exception ex) { _status.Text = "저장 실패: " + ex.Message; }
                 if (_project == project) RefreshScenes();
                 else if (project != null && _project?.Folder == project.Folder) LoadProject(project.Folder); // 그사이 다시 읽은 옛 내용을 새것으로
-                Activate();
+                // 다른 앱으로 전환했다면 포커스를 가로채지 않는다.
             });
         }
         catch (Exception ex) { _status.Text = "장면을 열지 못했습니다: " + ex.Message; }

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using System.Text.Json;
 using HackNyang.SCC.Annotation;
 using HackNyang.SCC.Core;
@@ -34,6 +35,7 @@ public sealed class LectureSession
     public bool ReadOnly { get; private set; }
     /// <summary>파일이 망가지거나 없어서 열지 못한 장면 수.</summary>
     public int Unreadable { get; private set; }
+    private int _listVersion;
     private bool _listChanged; // 장면 목록(project.json)을 아직 저장하지 못했다
 
     private LectureSession(string folder, ProjectDocument doc)
@@ -93,19 +95,102 @@ public sealed class LectureSession
         scene.ProjectFolder = Path.Combine(Folder, "scenes", dirName);
         scene.Dirty = true;
         Doc.Scenes.Add(dirName);
+        _listVersion++;
         _listChanged = true;
+    }
+
+    // 화면 스레드는 변경 여부와 순서를 소유한다. 동시에 쓰는 사본은 강의당 한 장뿐이다.
+    private readonly object _disk = new();
+    private long _generation;
+    private bool _writing;
+    internal bool Writing => _writing;
+    internal bool ManualOnly { get; private set; }
+    internal string? SaveError { get; private set; }
+    internal int Unsaved => Scenes.Count(x => x.Dirty);
+    internal Action? BeforeWrite { get; set; } // 합성 지연·실패 시험
+
+    internal static LectureSession SelectedOnly(string root)
+    {
+        var session = Create(root);
+        session.ManualOnly = true;
+        return session;
+    }
+
+    internal bool ShouldRecord(Scene scene, bool onStroke) =>
+        !ManualOnly && scene.Source != "board" && (scene.Kept || (onStroke && scene.HasAnnotations));
+
+    internal Scene Collect(Scene source, bool separate)
+    {
+        if (!separate && Contains(source)) return source;
+        var scene = separate || source.ProjectFolder != null
+            ? new Scene { Pixels = new SceneImage(source.Image), State = source.State.Clone(), Source = source.Source,
+                CapturedAt = source.CapturedAt, Title = source.Title, Description = source.Description, Command = source.Command }
+            : source;
+        Add(scene);
+        return scene;
+    }
+
+    // 대기열 대신 이미 보유한 Dirty 장면에서 다음 한 장을 고른다. 저장 도중 여러 번 고쳐도 최신 판만 쓴다.
+    internal async Task FlushAsync(Action<Scene>? saved = null)
+    {
+        if (_writing || ReadOnly) return;
+        _writing = true;
+        SaveError = null;
+        var failed = new HashSet<Scene>();
+        try
+        {
+            while (Scenes.FirstOrDefault(s => s.Dirty && !failed.Contains(s)) is { } scene)
+            {
+                long generation = _generation;
+                int revision = scene.Revision, listVersion = _listVersion;
+                var copy = Exporter.Snapshot(scene);
+                copy.Notes = scene.Notes;
+                copy.Order = scene.Order;
+                copy.Kept = scene.Kept;
+                var path = scene.ProjectFolder!;
+                var index = _listChanged ? JsonSerializer.Serialize(Doc, SceneSerializer.Options) : null;
+                try
+                {
+                    await Task.Run(() =>
+                    {
+                        lock (_disk)
+                        {
+                            if (_generation != generation) return;
+                            BeforeWrite?.Invoke();
+                            SceneSerializer.SaveToFolder(copy, path);
+                            if (index != null) SettingsStore.WriteAtomic(Path.Combine(Folder, "project.json"), index);
+                        }
+                    });
+                    if (generation != _generation) return;
+                    if (_listVersion == listVersion) _listChanged = false;
+                    if (revision == scene.Revision) { scene.Dirty = false; saved?.Invoke(scene); }
+                }
+                catch (Exception ex)
+                {
+                    if (generation != _generation) return;
+                    SaveError ??= ex.Message;
+                    failed.Add(scene);
+                    Log.Error("강의 세션 저장 실패", ex);
+                }
+            }
+        }
+        finally { _writing = false; }
     }
 
     public void SaveScene(Scene scene)
     {
         RefuseIfNewer();
         if (scene.ProjectFolder == null) return;
-        try
+        lock (_disk)
         {
-            if (_listChanged) SaveProject();
-            SceneSerializer.SaveToFolder(scene, scene.ProjectFolder);
+            _generation++;
+            try
+            {
+                SceneSerializer.SaveToFolder(scene, scene.ProjectFolder);
+                if (_listChanged) SaveProject();
+            }
+            catch (Exception ex) { scene.MetadataChanged(); Log.Error("장면 저장 실패", ex); throw; }
         }
-        catch (Exception ex) { Log.Error("장면 저장 실패", ex); throw; }
     }
 
     /// <summary>쓰지 않고 조용히 돌아가면 부른 쪽이 저장됐다고 알린다.</summary>
@@ -126,6 +211,7 @@ public sealed class LectureSession
         var names = new Queue<string>(Scenes.Select(s => Path.GetFileName(s.ProjectFolder!)));
         var shown = names.ToHashSet();
         Doc.Scenes = Doc.Scenes.Select(d => shown.Contains(d) ? names.Dequeue() : d).ToList();
+        _listVersion++;
         _listChanged = true; // 아래에서 한 장면을 저장하지 못해도 다음 저장 때 바꾼 순서를 쓴다
         for (int i = 0; i < Scenes.Count; i++)
         {
@@ -191,9 +277,13 @@ public sealed class LectureSession
     public void SaveProject()
     {
         if (ReadOnly) return;
-        Directory.CreateDirectory(Folder);
-        SettingsStore.WriteAtomic(Path.Combine(Folder, "project.json"), JsonSerializer.Serialize(Doc, SceneSerializer.Options));
-        _listChanged = false;
+        lock (_disk)
+        {
+            _generation++;
+            Directory.CreateDirectory(Folder);
+            SettingsStore.WriteAtomic(Path.Combine(Folder, "project.json"), JsonSerializer.Serialize(Doc, SceneSerializer.Options));
+            _listChanged = false;
+        }
     }
 
     public static List<string> ListProjects(string root)

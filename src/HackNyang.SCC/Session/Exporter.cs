@@ -129,7 +129,7 @@ public static class Exporter
     /// <summary>내보내는 동안 판서를 이어 가도 섞이지 않는 사본. 강사 메모는 옮기지 않는다.</summary>
     public static Scene Snapshot(Scene s) => new()
     {
-        Pixels = s.Pixels, State = s.State.Clone(), Title = s.Title, Description = s.Description, Command = s.Command, Excluded = s.Excluded,
+        Id = s.Id, CapturedAt = s.CapturedAt, Source = s.Source, Pixels = s.Pixels, State = s.State.Clone(), Title = s.Title, Description = s.Description, Command = s.Command, Excluded = s.Excluded,
     };
 
     /// <summary>보이는 판서 개수 visible 을 최대 max 단계로 나눈 누적 개수 목록(0 포함, 마지막=visible).</summary>

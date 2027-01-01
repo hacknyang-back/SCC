@@ -393,16 +393,43 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public void OnSceneChanged(Scene scene)
     {
+        if (scene.Source == "board" && Session?.Contains(scene) != true) return;
         if (scene != _editScene)
         {
             Recall.Offer(scene, scene);
-            if (Session != null && (scene.Kept || (Settings.Session.RecordOnFirstStroke && scene.HasAnnotations)) && !Session.Contains(scene))
+            if (Session != null && Session.ShouldRecord(scene, Settings.Session.RecordOnFirstStroke) && !Session.Contains(scene) && scene.ProjectFolder == null)
             {
                 Session.Add(scene);
-                TrySave(() => Session.SaveScene(scene));
+                WritePending(Session);
             }
         }
         SaveSoon();
+    }
+
+    public string Collect(Scene source, bool separate)
+    {
+        if (Session is not { } session) return "세션 관리에서 먼저 기록을 시작하세요";
+        var selected = session.Collect(source, separate);
+        WritePending(session);
+        return selected.Dirty ? "교재에 담는 중" : "이미 담은 장면입니다";
+    }
+
+    private async void WritePending(LectureSession session)
+    {
+        if (session.Writing || Environment.TickCount64 < _retryAt) return;
+        try
+        {
+            await session.FlushAsync(s =>
+            {
+                if (session.ManualOnly && _freeze?.CurrentScene == s) _freeze.ShowToast("교재에 저장됨", 1.2);
+            });
+            if (Session != session) return;
+            if (session.SaveError != null)
+                TrySave(() => throw new IOException($"미저장 {session.Unsaved}장 · {session.SaveError} · 자동 재시도 예정"));
+            else if (session.Unsaved == 0) _saveFailed = false;
+            else SaveSoon();
+        }
+        catch (Exception ex) { TrySave(() => throw new IOException("저장 중단 · 다시 시도합니다", ex)); }
     }
 
     /// <summary>한 화면에 오래 그려도 몇 초 안에 디스크에 남긴다(갑자기 꺼졌을 때 첫 획만 남지 않게).</summary>
@@ -422,11 +449,9 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
                 }
                 _saveTimer.Interval = SaveEvery;
                 _retryAt = 0;
-                var current = _freeze?.CurrentScene;
                 var saves = new List<Action>();
                 if (_editScene is { Dirty: true } && _saveEdit is { } save) saves.Add(save);
-                if (Session is { } session)
-                    foreach (var s in session.Scenes.Where(s => s.Dirty).OrderByDescending(s => s == current)) saves.Add(() => session.SaveScene(s));
+                if (Session is { } session) WritePending(session);
                 var watch = Stopwatch.StartNew();
                 if (TrySave(saves.ToArray())) _saveTimer.Interval = Longer(SaveEvery, watch.Elapsed);
             };
@@ -479,8 +504,10 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public void OnSceneLeft(Scene scene)
     {
-        if (scene != _editScene) Recall.Offer(scene, scene);
-        if (Session != null && Session.Contains(scene) && scene.Dirty) TrySave(() => Session.SaveScene(scene));
+        if (scene.Source == "board" && Session?.Contains(scene) != true) return;
+        if (scene != _editScene && scene.Source != "board") Recall.Offer(scene, scene);
+        if (Session != null && Session.Contains(scene) && scene.Dirty) WritePending(Session);
+        if (scene.Source == "board") return;
         bool saved = scene.AutoSavedPath != null && File.Exists(scene.AutoSavedPath);
         if (Settings.Save.AutoSave && scene.HasAnnotations && !(saved && scene.AutoSavedRevision == scene.Revision))
         {
@@ -595,14 +622,17 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public string ProjectsRoot => string.IsNullOrWhiteSpace(Settings.Session.ProjectsFolder) ? AppInfo.DefaultProjectsFolder : Settings.Session.ProjectsFolder!;
 
-    public void StartSession()
+    public void StartSession() => BeginSession(false);
+    public void StartSelectedSession() => BeginSession(true);
+
+    private void BeginSession(bool manualOnly)
     {
         if (Session != null) return;
         try
         {
-            Session = LectureSession.Create(ProjectsRoot);
+            Session = manualOnly ? LectureSession.SelectedOnly(ProjectsRoot) : LectureSession.Create(ProjectsRoot);
             UpdateTrayTip();
-            _tray?.Balloon("강의 세션 기록 시작", $"판서한 장면이 '{Session.Doc.Name}' 프로젝트에 저장됩니다.");
+            _tray?.Balloon("강의 세션 기록 시작", manualOnly ? "직접 담은 장면만 기록합니다. 정지 화면에서 Ctrl+Enter" : $"판서한 장면이 '{Session.Doc.Name}' 프로젝트에 저장됩니다.");
             _sessionWindow?.SessionChanged();
         }
         catch (Exception ex)

@@ -13,6 +13,7 @@ public interface IAppHost
     AppSettings Settings { get; }
     RecallStore Recall { get; }
     bool SessionActive { get; }
+    string Collect(Scene scene, bool separate);
 
     /// <summary>장면에 판서가 생기거나 바뀌었다(세션 기록·Recall 대상).</summary>
     void OnSceneChanged(Scene scene);
