@@ -40,6 +40,7 @@ internal static partial class Program
         if (args is ["--compare", var before, var after]) { Compare(before, after); return 0; }
         try
         {
+            if (Arg("--repeat-class") is { } csv) { RepeatClass(csv); return 0; }
             if (Arg("--sample") is { } root) { ComposeSample(root); return 0; }
             if (args.Contains("--layout"))
             {
@@ -80,6 +81,8 @@ internal static partial class Program
 
     private static void Add(string name, string label, string unit, List<double> values)
     {
+        if (Environment.GetEnvironmentVariable("SCC_BENCH_RAW") is { Length: > 0 } raw)
+            File.AppendAllText(raw, JsonSerializer.Serialize(new { name, unit, values }) + Environment.NewLine);
         values.Sort();
         int n = values.Count;
         var m = new Metric(name, label, unit, (values[(n - 1) / 2] + values[n / 2]) / 2, values[0], values[^1], n);

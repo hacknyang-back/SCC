@@ -58,12 +58,21 @@ internal static partial class Program
         timer.Stop();
         var ready = timer.Elapsed.TotalMilliseconds;
         double retained = Private() - start;
+        foreach (var s in opened.Scenes.Skip(previews.Count).Take(24 - previews.Count))
+            previews.Add(SessionWindow.MakeThumbnail(s, 200));
+        double cache = Private() - start;
+        long bitmapBytes = previews.Sum(b => (long)b.PixelWidth * b.PixelHeight * 4);
+        var json = Stopwatch.StartNew();
+        var texts = opened.Scenes.Select(s => File.ReadAllText(Path.Combine(s.ProjectFolder!, "scene.json"))).ToList();
+        double read = json.Elapsed.TotalMilliseconds;
+        foreach (var text in texts) SceneSerializer.Deserialize(text);
+        double parse = json.Elapsed.TotalMilliseconds - read;
         var list = opened.Scenes.ToList();
         (list[0], list[1]) = (list[1], list[0]);
         timer.Restart();
         opened.Reorder(list);
         timer.Stop();
-        Console.WriteLine($"{count} load={load:F1}ms ready={ready:F1}ms previews={previews.Count} retained={retained:F1}MiB swap={timer.Elapsed.TotalMilliseconds:F1}ms");
+        Console.WriteLine($"{count} load={load:F1}ms ready={ready:F1}ms previews={previews.Count} retained={retained:F1}MiB swap={timer.Elapsed.TotalMilliseconds:F1}ms cache={cache:F1}MiB bitmapBytes={bitmapBytes} read={read:F1}ms parse={parse:F1}ms");
         GC.KeepAlive(previews);
         GC.KeepAlive(opened);
     }
