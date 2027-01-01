@@ -58,8 +58,19 @@ public sealed partial class SessionWindow
             else
             {
                 var k = Exporter.FrameSteps(scene.State.Objects.Count(o => !o.IsMask && !o.IsShade), Exporter.MaxFramesPerScene)[at];
-                var state = new SceneState { Crop = scene.State.Crop, Objects = scene.State.Objects.Where(o => !o.IsShade).ToList() };
-                image.Source = Renderer.Flatten(scene.Image, state, maxVisibleAnnots: k);
+                try
+                {
+                    var original = scene.Image;
+                    var background = Renderer.Flatten(original, scene.DisplayState(true));
+                    image.Source = k == 0 ? background : Renderer.ReviewFrame(background, original, scene.State, k);
+                }
+                catch (IOException ex)
+                {
+                    image.Source = null;
+                    _reviewed.Remove(scene);
+                    _detail.Content = Empty("장면을 다시 확인하세요", ex.Message);
+                    return;
+                }
             }
             marker.Text = $"HTML {at + 1}/{count} · PNG {final.PixelWidth}×{final.PixelHeight} · {(scene.HasMasks ? "가리기 있음" : "가리기 없음")} · {(scene.State.Crop != null ? "자름" : "전체")}";
         }

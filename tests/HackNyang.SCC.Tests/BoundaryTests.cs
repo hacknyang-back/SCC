@@ -52,6 +52,26 @@ public class BoundaryTests
     });
 
     [Fact]
+    public void Externally_replaced_same_size_picture_cannot_enter_a_reviewed_export() => Sta.Run(() =>
+    {
+        using var dir = new TempDir();
+        var session = LectureSession.Create(dir.Path);
+        var scene = ProtectionTests.Private(Colors.Red);
+        session.Track(scene);
+        var opened = LectureSession.Open(session.Folder);
+        var path = Path.Combine(scene.ProjectFolder!, "original.png");
+        var target = Path.Combine(dir.Path, "student");
+        SceneSerializer.SavePng(Img.Gradient(scene.PixelWidth, scene.PixelHeight), path);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-1));
+        Assert.Throws<IOException>(() => Exporter.ExportStudent("edited", opened.Scenes, target, true, true));
+        Assert.False(Directory.Exists(target));
+        Assert.Empty(Directory.GetDirectories(dir.Path, ".scc-*.tmp"));
+        SceneSerializer.SavePng(Img.Gradient(40, 20), path);
+        Assert.Equal(1, LectureSession.Open(session.Folder).Unreadable);
+        Assert.True(File.Exists(path));
+    });
+
+    [Fact]
     public void Duplicate_directories_and_incomplete_copies_do_not_destroy_other_scenes() => Sta.Run(() =>
     {
         using var dir = new TempDir();

@@ -23,6 +23,8 @@ public sealed class SceneImage
     private WeakReference<BitmapSource>? _recent;
     private byte[]? _packed;
     private string? _file;
+    private (long Size, DateTime Modified)? _stamp;
+    private static (long, DateTime) Stamp(FileStream fs) => (fs.Length, File.GetLastWriteTimeUtc(fs.SafeFileHandle));
     private BitmapSource? _thumb;
     private bool _inRecall;
 
@@ -54,7 +56,7 @@ public sealed class SceneImage
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         var frame = PixelTools.OpenPng(fs, BitmapCreateOptions.DelayCreation);
         if ((long)frame.PixelWidth * frame.PixelHeight > MaxFilePixels) throw new InvalidDataException($"그림이 너무 큽니다({frame.PixelWidth}×{frame.PixelHeight}).");
-        return new SceneImage(path, frame.PixelWidth, frame.PixelHeight);
+        return new SceneImage(path, frame.PixelWidth, frame.PixelHeight) { _stamp = Stamp(fs) };
     }
 
     /// <summary>지금 메모리에 쥐고 있는 크기.</summary>
@@ -88,6 +90,8 @@ public sealed class SceneImage
                 try
                 {
                     using var fs = new FileStream(_file!, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    if (_stamp is { } stamp && Stamp(fs) != stamp)
+                        throw new InvalidDataException("열어 둔 원본 파일이 바뀌었습니다. 강의를 다시 열어 확인하세요.");
                     var frame = PixelTools.OpenPng(fs, BitmapCreateOptions.PreservePixelFormat);
                     if (frame.PixelWidth != Width || frame.PixelHeight != Height)
                         throw new InvalidDataException("열어 둔 원본의 크기가 달라졌습니다.");
@@ -106,12 +110,21 @@ public sealed class SceneImage
         lock (_gate)
         {
             if (_raw != null) return new SceneImage(_raw);
-            return new SceneImage(_file!, Width, Height) { _packed = _packed };
+            return new SceneImage(_file!, Width, Height) { _packed = _packed, _stamp = _stamp };
         }
     }
 
     /// <summary>같은 픽셀이 파일로 저장되었다. 이후에는 파일에서 되살릴 수 있다.</summary>
-    public void AttachFile(string path) { lock (_gate) _file = path; }
+    public void AttachFile(string path, bool created = false)
+    {
+        lock (_gate)
+        {
+            if (!created && _file == path && _stamp != null) return;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            _stamp = Stamp(fs);
+            _file = path;
+        }
+    }
 
     /// <summary>풀린 비트맵을 내려놓는다. 파일이 없으면 먼저 압축한다(시간이 걸리므로 작업 스레드에서 부른다).</summary>
     public void Settle()
