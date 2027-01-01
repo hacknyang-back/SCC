@@ -417,18 +417,23 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     private async void WritePending(LectureSession session)
     {
-        if (session.Writing || Environment.TickCount64 < _retryAt) return;
+        if (session.Writing) return;
         try
         {
             await session.FlushAsync(s =>
             {
                 if (session.ManualOnly && _freeze?.CurrentScene == s) _freeze.ShowToast("교재에 저장됨", 1.2);
-            });
+            }, respectDelay: true);
             if (Session != session) return;
-            if (session.SaveError != null)
-                TrySave(() => throw new IOException($"미저장 {session.Unsaved}장 · {session.SaveError} · 자동 재시도 예정"));
-            else if (session.Unsaved == 0) _saveFailed = false;
-            else SaveSoon();
+            if (session.Unsaved == 0) { _saveFailed = false; return; }
+            if (session.SaveError != null && !_saveFailed)
+            {
+                _saveFailed = true;
+                string reason = $"미저장 {session.Unsaved}장 · {session.SaveError} · 30초 후 재시도";
+                _freeze?.ShowToast(reason, 4);
+                _tray?.Balloon("강의 세션에 저장하지 못했습니다", reason, warning: true);
+            }
+            SaveSoon();
         }
         catch (Exception ex) { TrySave(() => throw new IOException("저장 중단 · 다시 시도합니다", ex)); }
     }

@@ -131,12 +131,16 @@ public sealed class LectureSession
     }
 
     // 대기열 대신 이미 보유한 Dirty 장면에서 다음 한 장을 고른다. 저장 도중 여러 번 고쳐도 최신 판만 쓴다.
-    internal async Task FlushAsync(Action<Scene>? saved = null)
+    private readonly Dictionary<Scene, long> _retryAfter = new();
+
+    internal async Task FlushAsync(Action<Scene>? saved = null, bool respectDelay = false)
     {
         if (_writing || ReadOnly) return;
         _writing = true;
         SaveError = null;
-        var failed = new HashSet<Scene>();
+        var failed = respectDelay
+            ? _retryAfter.Where(x => x.Value > Environment.TickCount64).Select(x => x.Key).ToHashSet()
+            : new HashSet<Scene>();
         try
         {
             while (Scenes.FirstOrDefault(s => s.Dirty && !failed.Contains(s)) is { } scene)
@@ -163,6 +167,7 @@ public sealed class LectureSession
                     });
                     if (generation != _generation) return;
                     if (_listVersion == listVersion) _listChanged = false;
+                    _retryAfter.Remove(scene);
                     if (revision == scene.Revision) { scene.Dirty = false; saved?.Invoke(scene); }
                 }
                 catch (Exception ex)
@@ -170,6 +175,7 @@ public sealed class LectureSession
                     if (generation != _generation) return;
                     SaveError ??= ex.Message;
                     failed.Add(scene);
+                    _retryAfter[scene] = Environment.TickCount64 + 30_000;
                     Log.Error("강의 세션 저장 실패", ex);
                 }
             }
@@ -187,6 +193,7 @@ public sealed class LectureSession
             try
             {
                 SceneSerializer.SaveToFolder(scene, scene.ProjectFolder);
+                _retryAfter.Remove(scene);
                 if (_listChanged) SaveProject();
             }
             catch (Exception ex) { scene.MetadataChanged(); Log.Error("장면 저장 실패", ex); throw; }

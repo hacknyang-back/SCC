@@ -39,6 +39,31 @@ public class SessionWriteTests
     }
 
     [Fact]
+    public async Task One_blocked_scene_does_not_delay_later_strokes()
+    {
+        using var dir = new TempDir();
+        var project = LectureSession.SelectedOnly(dir.Path);
+        var stuck = project.Collect(ProtectionTests.Private(Colors.Red), false);
+        await project.FlushAsync();
+        using (File.Open(Path.Combine(stuck.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            stuck.Dirty = true;
+            var next = project.Collect(ProtectionTests.Private(Colors.Blue), false);
+            await project.FlushAsync(respectDelay: true);
+            Assert.NotNull(project.SaveError);
+            next.Title = "둘째 획";
+            next.MetadataChanged();
+            await project.FlushAsync(respectDelay: true);
+            Assert.Null(project.SaveError);
+            Assert.False(next.Dirty);
+            Assert.True(stuck.Dirty);
+        }
+        await project.FlushAsync();
+        Assert.Equal(0, project.Unsaved);
+        Assert.Equal("둘째 획", LectureSession.Open(project.Folder).Scenes[1].Title);
+    }
+
+    [Fact]
     public async Task Only_three_of_twenty_then_an_independent_copy_survive_a_retry()
     {
         using var dir = new TempDir();
