@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   latency:
-    if: contains(github.event.head_commit.message, '[latency]')
+    if: contains(github.event.head_commit.message, '[latency]') || contains(github.event.head_commit.message, '[selection]')
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -18,7 +18,12 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: 10.0.x
+      - name: 저장된 강의 열기와 첫 클릭 확인
+        if: contains(github.event.head_commit.message, '[selection]')
+        shell: pwsh
+        run: ./tests/selection.ps1
       - name: 기본 동작과 첫 획 픽셀 확인
+        if: "!contains(github.event.head_commit.message, '[selection]')"
         shell: pwsh
         run: ./tests/latency.ps1
       - if: always()
