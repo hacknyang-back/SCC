@@ -756,7 +756,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
             ? Item("session", "강의 세션 기록 시작", StartSession)
             : Item("session", "강의 세션 기록 종료", EndSession));
         menu.Items.Add(Item("folder", "강의 세션 관리·교재 내보내기", () => OpenSessionManager()));
-        menu.Items.Add(Item("clear", "임시 기록 지금 비우기", () => { Recall.Clear(); _tray?.Balloon("임시 기록을 비웠습니다", "저장한 프로젝트와 파일은 그대로입니다."); }, null, Recall.Scenes.Count > 0));
+        menu.Items.Add(Item("clear", "임시 기록 지금 비우기", () => { Recall.Clear(); _tray?.Balloon("임시 기록을 비웠습니다", "저장한 프로젝트와 파일은 그대로입니다."); }, null, Recall.Scenes.Count > 0 || Recall.Baseline != null));
         menu.Items.Add(Sep());
         menu.Items.Add(Item("settings", "설정", () => OpenSettings()));
         menu.Items.Add(Item("power", "종료", Exit));

@@ -137,11 +137,6 @@ public sealed partial class FreezeWindow
     {
         CommitText();
         HideRecallStrip();
-        if (!Comparison.Aligned(left, right) && (left.Protected || right.Protected))
-        {
-            ShowToast("보호 위치가 맞지 않아 비교를 잠갔습니다 · 두 장을 개별 검토하세요", 4);
-            return;
-        }
         _host.OpenCompare(left, right, _monitor, _returnTo);
     }
 }

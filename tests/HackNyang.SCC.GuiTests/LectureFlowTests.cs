@@ -360,6 +360,32 @@ public class LectureFlowTests
     }
 
     [Fact]
+    public void Different_protected_crops_start_covered_and_cannot_be_flipped_or_copied()
+    {
+        var w = _f.OpenFreeze();
+        var scene = w.CurrentScene;
+        var c = _f.Ui(() =>
+        {
+            Clipboard.SetText("unchanged");
+            var before = new Scene { Image = scene.Image };
+            before.Apply(s => s.Crop = new(10, 10, 160, 90));
+            Call(w, "ComparePair", before, scene);
+            return Application.Current.Windows.OfType<CompareWindow>().Single();
+        });
+        Input.Keys(0x20);
+        Input.Keys(Input.Ctrl, (byte)'C');
+        _f.Ui(() =>
+        {
+            Assert.Null(Field<Image>(c, "_imgL")!.Source);
+            Assert.Null(Field<Image>(c, "_imgR")!.Source);
+            Assert.Equal("unchanged", Clipboard.GetText());
+        });
+        Input.Keys(Input.Esc);
+        Assert.True(Wait(() => _f.Ui(() => !c.IsLoaded)));
+        _f.AssertNoErrors();
+    }
+
+    [Fact]
     public void Compare_zoom_keeps_the_point_under_the_mouse()
     {
         var w = _f.OpenFreeze();

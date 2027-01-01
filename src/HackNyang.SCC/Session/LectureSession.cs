@@ -137,7 +137,7 @@ public sealed class LectureSession
         if (!separate && Contains(source)) return source;
         if (!separate && _collected.TryGetValue(source, out var existing)) return existing;
         var scene = separate || source.ProjectFolder != null
-            ? new Scene { Pixels = source.Pixels.Fork(), State = source.State.Clone(), Source = source.Source,
+            ? new Scene { Pixels = source.Pixels.Fork(), State = source.State.Clone(), Source = source.Source, ScreenRect = source.ScreenRect,
                 CapturedAt = source.CapturedAt, Title = source.Title, Description = source.Description, Command = source.Command }
             : source;
         Add(scene);

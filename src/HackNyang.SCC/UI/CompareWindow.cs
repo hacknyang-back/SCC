@@ -76,12 +76,14 @@ public sealed class CompareWindow : Window
         root.Children.Add(grid);
         Content = root;
 
-        Render();
-        LayoutPair();
+        bool locked = !Comparison.Aligned(left, right) && (left.Protected || right.Protected);
+        if (locked) BuildReview(bar);
+        else { Render(); LayoutPair(); }
         PreviewKeyDown += (_, e) =>
         {
             if (e.IsRepeat) { e.Handled = true; return; }
             if (e.Key == Key.Escape) Close();
+            else if (locked) return;
             else if (e.Key is Key.Space or Key.F4 && Keyboard.Modifiers == ModifierKeys.None) Flip();
             else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control) Copy();
             else if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) Save();
@@ -105,6 +107,47 @@ public sealed class CompareWindow : Window
             if (restore && _returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo) && NativeMethods.GetForegroundWindow() == IntPtr.Zero)
                 NativeMethods.SetForegroundWindow(_returnTo);
         };
+    }
+
+    // 좌표를 맞출 수 없으면 양쪽을 모두 비운 채 연다. 명시적으로 고른 한 장만 확인한다.
+    private void BuildReview(WrapPanel bar)
+    {
+        _paneL.Visibility = _paneR.Visibility = Visibility.Collapsed;
+        bar.Children.Clear();
+        var cover = new TextBlock
+        {
+            Text = "보호 위치가 달라 비교와 복사를 잠갔습니다.\n화면 공유를 끄고 한 장씩 확인하세요.",
+            Foreground = Brushes.White, TextAlignment = TextAlignment.Center, FontSize = 18,
+            VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap
+        };
+        Grid.SetColumnSpan(cover, 3);
+        _pair.Children.Add(cover);
+        void Clear()
+        {
+            _imgL.Source = _imgR.Source = null;
+            _paneL.Visibility = _paneR.Visibility = Visibility.Collapsed;
+            cover.Visibility = Visibility.Visible;
+        }
+        void Inspect(Scene scene, string label)
+        {
+            Clear();
+            _m = Matrix.Identity;
+            ApplyZoom();
+            try
+            {
+                _imgL.Source = Renderer.Flatten(scene.Image, scene.State);
+                _capL.Text = label + " · 단독 확인 · 반대편 보호는 적용되지 않습니다";
+                Grid.SetColumnSpan(_paneL, 3);
+                cover.Visibility = Visibility.Collapsed;
+                _paneL.Visibility = Visibility.Visible;
+            }
+            catch (Exception ex) { Clear(); cover.Text = "장면을 읽지 못했습니다."; Core.Log.Error("단독 확인 실패", ex); }
+        }
+        bar.Children.Add(Btn("recall", "이전만 확인", () => Inspect(_left, "이전")));
+        bar.Children.Add(Btn("recall", "이후만 확인", () => Inspect(_right, "이후")));
+        bar.Children.Add(Btn("clear", "다시 가리기", Clear));
+        bar.Children.Add(Btn("close", "닫기  Esc", Close));
+        Deactivated += (_, _) => Clear();
     }
 
     private void Flip()
