@@ -519,6 +519,17 @@ public class SessionAndSettingsTests
         finally { _f.Ui(() => _f.App.Settings.Session.RecordOnFirstStroke = true); }
     }
 
+    // 첫 획은 비동기 저장한다. 글과 목록을 디스크에서 확인한 뒤에만 다음 쓰기에 잠금을 건다.
+    private FileStream LockFirstSavedScene(Scene scene)
+    {
+        Assert.True(Wait(() => _f.Ui(() => !scene.Dirty && _f.App.Session is { Writing: false }), 6000),
+            "첫 획과 프로젝트 목록 저장을 마치지 못함");
+        var saved = _f.Ui(() => LectureSession.Open(_f.App.Session!.Folder).Scenes.Single());
+        Assert.Equal(scene.Id, saved.Id);
+        Assert.Single(saved.State.Objects);
+        return File.Open(Path.Combine(scene.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None);
+    }
+
     [Fact]
     public void Lecture_that_cannot_be_saved_stays_open_for_another_try()
     {
@@ -526,7 +537,7 @@ public class SessionAndSettingsTests
         _f.OpenFreeze();
         Input.Drag(200, 300, 400, 300);
         var (folder, scene) = _f.Ui(() => (_f.App.Session!.Folder, _f.App.Session!.Scenes.Single()));
-        using (File.Open(Path.Combine(scene.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None)) // USB·동기화 폴더가 잠긴 상황
+        using (LockFirstSavedScene(scene)) // USB·동기화 폴더가 잠긴 상황
         {
             Input.Drag(200, 400, 400, 400);
             Input.Keys(Input.Esc);
@@ -558,7 +569,7 @@ public class SessionAndSettingsTests
         Input.Keys(Input.Esc);
         Wait(() => _f.Freeze == null);
         var scene = _f.Ui(() => _f.App.Session!.Scenes.Single());
-        using (File.Open(Path.Combine(scene.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+        using (LockFirstSavedScene(scene))
         {
             _f.Ui(() => scene.Dirty = true);
             _f.Post(_f.App.EndSession);
@@ -578,7 +589,7 @@ public class SessionAndSettingsTests
         var stuck = _f.Ui(() => _f.App.Session!.Scenes.Single());
         int Failures() => AppFixture.LogLines().Count(l => l.Contains("강의 세션 저장 실패"));
         int before = Failures();
-        using (File.Open(Path.Combine(stuck.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+        using (LockFirstSavedScene(stuck))
         {
             _f.Ui(() => stuck.Dirty = true);
             _f.OpenFreeze();
