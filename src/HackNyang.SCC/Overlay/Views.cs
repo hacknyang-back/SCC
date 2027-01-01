@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -37,6 +38,10 @@ public sealed class SceneView : FrameworkElement
     private Scene? _scene;
     private BitmapSource? _image; // 보고 있는 동안 원본을 붙잡아 둔다.
     public Func<Annot, bool>? Skip { get; set; }
+    private DrawingGroup? _background;
+    private (int Id, RectD Rect, string Color, double Block)[] _masks = [];
+    private RectD? _crop;
+    public bool HideInk { get; set; }
     public bool ShowCrop { get; set; } = true;
 
     public Scene? Scene
@@ -44,6 +49,7 @@ public sealed class SceneView : FrameworkElement
         get => _scene;
         set
         {
+            _background = null;
             _image = value?.Image;
             _scene = value;
             if (value != null) { Width = value.PixelWidth; Height = value.PixelHeight; }
@@ -60,7 +66,24 @@ public sealed class SceneView : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         if (_scene == null || _image == null) return;
-        Renderer.RenderScene(dc, _image, _scene.State, int.MaxValue, Skip);
+        var state = _scene.State;
+        if (!_scene.Protected) { _background = null; dc.DrawImage(_image, new Rect(0, 0, Width, Height)); }
+        else
+        {
+            var masks = state.Objects.OfType<BoxAnnot>().Where(m => m.IsMask)
+                .Select(m => (m.Id, m.Rect, m.Color, m is MosaicAnnot mo ? mo.Block : -1d)).ToArray();
+            if (_background == null || state.Crop != _crop || !masks.SequenceEqual(_masks))
+            {
+                var drawing = new DrawingGroup();
+                using (var layer = drawing.Open()) Renderer.DrawBackground(layer, _image, state);
+                drawing.Freeze();
+                _background = drawing;
+                _masks = masks;
+                _crop = state.Crop;
+            }
+            dc.DrawDrawing(_background);
+        }
+        if (!HideInk) Renderer.DrawInk(dc, _image, state, int.MaxValue, Skip);
         if (ShowCrop && _scene.State.Crop is { } crop)
         {
             var full = new Rect(0, 0, _scene.PixelWidth, _scene.PixelHeight);

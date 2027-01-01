@@ -26,7 +26,7 @@ public enum FreezeMode { Annotate, Region, Window }
 /// Esc 로 닫으면 호출 전 앱으로 포커스를 돌려준다. 캡처 결과물에는 이 창의 UI 가 들어가지 않는다
 /// (출력은 Renderer.Flatten 으로 따로 그린다).
 /// </summary>
-public sealed class FreezeWindow : Window
+public sealed partial class FreezeWindow : Window
 {
     private readonly IAppHost _host;
     private readonly MonitorInfo _monitor;
@@ -176,7 +176,7 @@ public sealed class FreezeWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
         var b = _monitor.Bounds;
-        NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, b.X, b.Y, b.Width, b.Height, NativeMethods.SWP_SHOWWINDOW);
+        NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, b.X, b.Y, b.Width, b.Height, NativeMethods.SWP_NOACTIVATE);
     }
 
     private void OnLoaded(object? sender, RoutedEventArgs e)
@@ -490,6 +490,7 @@ public sealed class FreezeWindow : Window
     {
         var next = _tool == ToolKind.Eraser && _mouse.X > -500 && _view.Scale > 0
             ? Eraser.Targets(_scene.State.Objects, _view.ToImage(_mouse), EraserRadiusImg) : new List<Annot>();
+        next.RemoveAll(o => o.IsMask);
         if (next.SequenceEqual(_eraseTargets)) return;
         _eraseTargets = next;
         _overlay.InvalidateVisual();
@@ -595,6 +596,11 @@ public sealed class FreezeWindow : Window
                 break;
             case ToolKind.Select:
                 _selected = ShapeRecognizer.HitTop(_scene.State.Objects, img, tol);
+                if (_selected?.IsMask == true && Keyboard.Modifiers != ModifierKeys.Shift)
+                {
+                    _selected = null;
+                    ShowToast("가리기 잠김 · Shift를 누르고 이동하면 이전 위치가 노출됩니다", 2.6);
+                }
                 _moveRecorded = false; _lastMoveImg = img;
                 break;
         }
@@ -694,6 +700,8 @@ public sealed class FreezeWindow : Window
             _panning = false; _overlay.ReleaseMouseCapture(); UpdateCursor(); e.Handled = true; return;
         }
         if (e.ChangedButton != MouseButton.Left || !_dragging) return;
+        // 마지막 Move가 병합되어도 버튼을 놓은 실제 지점까지 잇는다.
+        OnMouseMove(sender, e);
         EndDrag();
         e.Handled = true;
     }
@@ -738,8 +746,12 @@ public sealed class FreezeWindow : Window
         if (_tool == ToolKind.Crop)
         {
             var sel = _regionSel; _regionSel = null;
-            if (sel is { } c && c.W > minDrag && c.H > minDrag) { _scene.Apply(st => st.Crop = c); AfterChange(); ShowToast("자르기 적용 · 복사·저장에 반영됩니다", 1.6); }
-            else if (_scene.State.Crop != null) { _scene.Apply(st => st.Crop = null); AfterChange(); ShowToast("자르기 해제", 1.2); }
+            if (sel is { } c && c.W > minDrag && c.H > minDrag)
+            {
+                var clipped = _scene.State.Crop?.Intersect(c) ?? c;
+                if (!clipped.IsEmpty) { _scene.Apply(st => st.Crop = clipped); AfterChange(); ShowToast("자르기 적용", 1.6); }
+            }
+            else if (_scene.State.Crop != null) ReleaseProtection(cropOnly: true);
         }
         else if (_tool == ToolKind.RegionCopy)
         {
@@ -821,6 +833,7 @@ public sealed class FreezeWindow : Window
         _sceneView.InvalidateVisual();
         _overlay.InvalidateVisual();
         _host.OnSceneChanged(_scene);
+        if (_recallStrip != null) HideRecallStrip();
         UpdateSceneButtons();
         if (_tool == ToolKind.Number) UpdateCursor(); // 다음 번호 미리보기
         RefreshEraseTargets();
@@ -852,6 +865,7 @@ public sealed class FreezeWindow : Window
     private void EraseAt(Pt img)
     {
         var hits = Eraser.Targets(_scene.State.Objects, img, EraserRadiusImg, _eraseBackdrop);
+        hits.RemoveAll(o => o.IsMask);
         if (hits.Count == 0) return;
         if (!_eraseRecorded) { _scene.History.Record(_scene.State); _eraseRecorded = true; }
         foreach (var hit in hits) _scene.State.Objects.Remove(hit);
@@ -861,7 +875,7 @@ public sealed class FreezeWindow : Window
 
     private void DeleteSelected()
     {
-        if (_selected == null) return;
+        if (_selected == null || _selected.IsMask) return;
         var id = _selected.Id;
         _scene.Apply(s => s.Objects.RemoveAll(o => o.Id == id));
         _selected = null;
@@ -871,23 +885,34 @@ public sealed class FreezeWindow : Window
     private void Undo()
     {
         CommitText();
-        if (_scene.Undo()) { _selected = null; AfterChange(); } else ShowToast("더 취소할 판서가 없습니다", 1);
+        if (_scene.StepInk(false)) { _selected = null; AfterChange(); } else ShowToast("더 취소할 판서가 없습니다", 1);
     }
 
     private void Redo()
     {
         CommitText();
-        if (_scene.Redo()) { _selected = null; AfterChange(); }
+        if (_scene.StepInk(true)) { _selected = null; AfterChange(); }
+    }
+
+    private void ReleaseProtection(bool cropOnly = false)
+    {
+        if (!_scene.Protected) return;
+        var title = cropOnly ? "자르기 해제" : "가리기·모자이크·자르기 모두 해제";
+        if (MessageBox.Show(this, "원본이 다시 보이고 복사·저장에도 반영됩니다. 계속할까요?", title,
+            MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+        _scene.Apply(s => { s.Crop = null; if (!cropOnly) s.Objects.RemoveAll(o => o.IsMask); });
+        _selected = null;
+        AfterChange();
     }
 
     private void ClearAll()
     {
         CommitText();
         if (!_scene.HasAnnotations) return;
-        _scene.Apply(s => { s.Objects.Clear(); s.Crop = null; s.NumberAfterId = 0; s.NumberStart = S.Number.Start; });
+        _scene.ClearInk(S.Number.Start);
         _selected = null;
         AfterChange();
-        ShowToast("판서를 모두 지웠습니다 · 실행 취소로 되돌리기", 1.6);
+        ShowToast("설명만 지웠습니다 · 가리기와 자르기 유지", 1.6);
     }
 
     // ───────────────────────── 텍스트 ─────────────────────────
@@ -995,6 +1020,7 @@ public sealed class FreezeWindow : Window
         if (_textBox != null && _textBox.IsKeyboardFocusWithin) return; // 텍스트 입력 중에는 글자 키를 도구로 해석하지 않는다.
         var key = HotkeyGesture.RealKey(e);
         var mods = Keyboard.Modifiers;
+        if (e.IsRepeat && key is not (Key.Up or Key.Down or Key.OemOpenBrackets or Key.OemCloseBrackets)) { e.Handled = true; return; }
 
         if (key == Key.Space && mods == ModifierKeys.None)
         {
@@ -1023,7 +1049,7 @@ public sealed class FreezeWindow : Window
         string? action = HotkeyActions.DefaultAnnotation.Keys.FirstOrDefault(a => a != "exit" && Is(a, key, mods));
         if (action == null)
         {
-            if (_selected != null && mods == ModifierKeys.None && key is Key.Up or Key.Down)
+            if (_selected is { IsMask: false } && mods == ModifierKeys.None && key is Key.Up or Key.Down)
             {
                 double step = _selected is FocusLineAnnot fl ? fl.Height : 1;
                 _scene.Apply(_ => { });
@@ -1130,11 +1156,11 @@ public sealed class FreezeWindow : Window
     private void SaveScene(bool original)
     {
         CommitText();
-        if (original && _scene.HasMasks)
+        if (original && _scene.Protected)
         {
             var ok = MessageBox.Show(this, // [예/아니요] 창은 Esc 를 받지 않아 [확인/취소] 로 묻는다
-                "이 장면에는 가리기가 있습니다.\n원본 별도 저장은 가리기 전 화면을 그대로 저장합니다.\n공유 폴더가 아닌 곳에 보관하세요. 계속할까요?",
-                "원본 별도 저장", MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
+                "이 장면에는 가리기 또는 자르기가 있습니다.\n원본 별도 저장은 가리기 전 화면을 그대로 저장합니다.\n공유 폴더가 아닌 곳에 보관하세요. 계속할까요?",
+                "원본 별도 저장", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) == MessageBoxResult.OK;
             if (!ok) return;
         }
         var bmp = original ? _scene.Image : Renderer.Flatten(_scene.Image, _scene.State);
@@ -1216,10 +1242,12 @@ public sealed class FreezeWindow : Window
     }
 
     /// <summary>Alt+F4 처럼 Finish 를 거치지 않고 닫혀도 그리던 것과 입력하던 글자를 남긴다.</summary>
+    private bool _returnFocus;
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         base.OnClosing(e);
         if (e.Cancel) return;
+        _returnFocus = NativeMethods.GetForegroundWindow() == new WindowInteropHelper(this).Handle;
         _closing = true;
         FinishInput();
     }
@@ -1240,7 +1268,7 @@ public sealed class FreezeWindow : Window
         try { Finished?.Invoke(this); }
         catch (Exception ex) { Log.Error("정지 화면을 닫은 뒤 처리 실패", ex); }
         // 원래 앱으로 입력을 돌려준다.
-        if (_returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo)) NativeMethods.ForceForeground(_returnTo);
+        if (_returnFocus && _returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo) && NativeMethods.GetForegroundWindow() == IntPtr.Zero) NativeMethods.SetForegroundWindow(_returnTo);
     }
 
     // ───────────────────────── 영역·창 선택 결과 ─────────────────────────
@@ -1611,12 +1639,12 @@ public sealed class FreezeWindow : Window
             var scene = s;
             double tw = 168, th = Math.Max(40, tw * s.PixelHeight / (double)s.PixelWidth);
             th = Math.Min(th, 110);
-            var img = new Image { Source = s.Pixels.Thumbnail(), Width = tw, Height = th, Stretch = Stretch.UniformToFill };
+            var img = new Image { Source = s.Protected ? UI.SessionWindow.MakeThumbnail(s, (int)tw) : s.Pixels.Thumbnail(), Width = tw, Height = th, Stretch = Stretch.Uniform };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
             var thumbHost = new Grid { Width = tw, Height = th, ClipToBounds = true };
             thumbHost.Children.Add(img);
-            if (s.HasAnnotations)
-                thumbHost.Children.Add(new Image { Source = Thumb(s, tw, th), Width = tw, Height = th, Stretch = Stretch.UniformToFill });
+            if (!s.Protected && s.HasAnnotations)
+                thumbHost.Children.Add(new Image { Source = Thumb(s, tw, th), Width = tw, Height = th, Stretch = Stretch.Uniform });
             var check = new CheckBox
             {
                 IsChecked = _compareSel.Contains(s), Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Right,
@@ -1687,7 +1715,7 @@ public sealed class FreezeWindow : Window
     {
         // 판서 레이어만 작게 그린다(원본은 공유 비트맵을 그대로 축소 표시).
         var dv = new DrawingVisual();
-        double sc = Math.Min(1, Math.Max(w / s.PixelWidth, h / s.PixelHeight)); // 좁고 긴 그림을 늘리면 몇 GB 가 된다
+        double sc = Math.Min(1, Math.Min(w / s.PixelWidth, h / s.PixelHeight)); // 좁고 긴 그림을 늘리면 몇 GB 가 된다
         using (var dc = dv.RenderOpen())
         {
             dc.PushTransform(new ScaleTransform(sc, sc));

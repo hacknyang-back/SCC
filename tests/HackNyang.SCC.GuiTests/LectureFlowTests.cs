@@ -578,7 +578,7 @@ public class SessionAndSettingsTests
         Input.Keys((byte)'B');
         Input.Drag(200, 200, 300, 260);
         Input.Keys((byte)'V');
-        Input.Move(250, 230); Input.Down();
+        Input.Move(250, 230); Input.ShiftDownClick();
         for (int i = 1; i <= 45; i++) { Input.Move(250 + i * 6, 230 + i * 4); Thread.Sleep(80); } // 저장 주기(3초)보다 오래 끈다
         Input.Up();
         var shown = _f.Ui(() => ((RedactAnnot)_f.Freeze!.CurrentScene.State.Objects.Single()).Rect);

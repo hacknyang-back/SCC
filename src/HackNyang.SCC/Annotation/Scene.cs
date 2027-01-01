@@ -150,6 +150,27 @@ public sealed class Scene
         return true;
     }
 
+    // 정지 판서의 일반 지우기·실행 취소는 현재 확정한 보호 범위를 넘지 않는다.
+    internal void ClearInk(int start)
+    {
+        Apply(s => { s.Objects.RemoveAll(o => !o.IsMask); s.NumberStart = start; s.NumberAfterId = 0; });
+    }
+
+    internal bool StepInk(bool redo)
+    {
+        var before = State;
+        if (!(redo ? Redo() : Undo())) return false;
+        State.Objects.RemoveAll(o => o.IsMask);
+        State.Objects.AddRange(before.Objects.Where(o => o.IsMask));
+        State.Crop = before.Crop;
+        return true;
+    }
+
+    internal SceneState DisplayState(bool hideInk) => hideInk
+        ? new SceneState { Objects = State.Objects.Where(o => o.IsMask).ToList(), Crop = State.Crop }
+        : State;
+
+    internal bool Protected => HasMasks || State.Crop != null;
     public bool HasMasks => State.Objects.Any(o => o.IsMask);
 
     public static ulong HashPixels(BitmapSource bmp)

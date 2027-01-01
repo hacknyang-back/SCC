@@ -47,9 +47,24 @@ public static class Renderer
     /// <summary>장면 전체: 원본 → 가리기(픽셀 확정) → 판서 → 시선 유도 그림자.</summary>
     public static void RenderScene(DrawingContext dc, BitmapSource image, SceneState state, int maxVisibleAnnots = int.MaxValue, Func<Annot, bool>? skip = null)
     {
-        dc.DrawImage(image, new Rect(0, 0, image.PixelWidth, image.PixelHeight));
-        foreach (var m in Masks(state.Objects)) DrawMask(dc, image, m, state.Objects);
+        DrawBackground(dc, image, state);
+        DrawInk(dc, image, state, maxVisibleAnnots, skip);
+    }
+
+    internal static void DrawBackground(DrawingContext dc, BitmapSource image, SceneState state)
+    {
+        // 축소·보간 전에 보호를 픽셀로 확정한다. 원본을 먼저 그리지 않는다.
+        var bounds = state.Crop is { } c ? PixelRect(c, image) : new Int32Rect(0, 0, image.PixelWidth, image.PixelHeight);
+        var safe = state.Crop == null && !state.Objects.Any(o => o.IsMask) ? image :
+            Flatten(image, new SceneState { Crop = state.Crop, Objects = state.Objects.Where(o => o.IsMask).ToList() });
+        dc.DrawImage(safe, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height));
+    }
+
+    internal static void DrawInk(DrawingContext dc, BitmapSource image, SceneState state, int maxVisibleAnnots, Func<Annot, bool>? skip)
+    {
+        if (state.Crop is { } crop) dc.PushClip(new RectangleGeometry(crop.ToRect()));
         RenderOver(dc, new Rect(0, 0, image.PixelWidth, image.PixelHeight), state, maxVisibleAnnots, skip);
+        if (state.Crop != null) dc.Pop();
     }
 
     /// <summary>가리기를 덮는 차례: 모자이크 먼저, 불투명 가리기는 언제나 그 위에. 모자이크는 원본에서 색을 가져오므로 나중에 덮으면 가린 색이 되살아난다.</summary>
@@ -334,6 +349,16 @@ public static class Renderer
     {
         var full = new Int32Rect(0, 0, image.PixelWidth, image.PixelHeight);
         var part = region is { } rg ? PixelRect(rg, image) : applyCrop && state.Crop is { } crop ? PixelRect(crop, image) : full;
+        if (region != null && applyCrop && state.Crop is { } boundary)
+        {
+            part = Overlap(part, PixelRect(boundary, image));
+            if (!part.HasArea)
+            {
+                var blank = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgr32, null, new byte[4], 4);
+                blank.Freeze();
+                return blank;
+            }
+        }
         // 원본 화면을 WPF 로 다시 그리면 4K 에서 0.2초가 든다. 원본 픽셀을 그대로 옮기고, 가린 곳을 픽셀로 덮고, 그린 것만 얹는다.
         if (image.Format != PixelFormats.Bgra32 && image.Format != PixelFormats.Bgr32) image = PixelTools.Copy(image);
         int stride = part.Width * 4, size = checked(stride * part.Height);
@@ -342,7 +367,7 @@ public static class Renderer
         {
             image.CopyPixels(part, (IntPtr)px, size, stride);
             foreach (var m in Masks(state.Objects)) CoverPixels(px, stride, part, image, m, state.Objects);
-            DrawOver(px, stride, part, image, state, maxVisibleAnnots);
+            if (state.Objects.Any(o => !o.IsMask)) DrawOver(px, stride, part, image, state, maxVisibleAnnots);
             return PixelTools.FromMemory((IntPtr)px, part.Width, part.Height);
         }
         finally { System.Runtime.InteropServices.NativeMemory.Free(px); }
