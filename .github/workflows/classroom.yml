@@ -1,0 +1,68 @@
+name: classroom
+on:
+  push:
+    branches: ['feature/scc-v030-classroom-final']
+permissions:
+  contents: read
+
+jobs:
+  classroom:
+    if: contains(github.event.head_commit.message, '[classroom-120]')
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - name: 두 수업과 휴식·정리 120분
+        env:
+          SCC_CLASSROOM_MINUTES: '120'
+          SCC_CLASSROOM_REPORT: ${{ github.workspace }}\classroom.csv
+        run: dotnet test tests/HackNyang.SCC.GuiTests -c Release --filter FullyQualifiedName~ClassroomRun --logger "console;verbosity=normal"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: classroom
+          path: classroom.csv
+          if-no-files-found: error
+          retention-days: 14
+
+  crossover:
+    if: contains(github.event.head_commit.message, '[classroom-120]')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - name: 공개판·강의판·후보 교차 실행
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          $targets = @()
+          foreach ($ref in 'c2a91b860bc7480b216efed1abcce9210c260f0e','c812dc8fdd29d4938573dcf42d65532cac9cc73f','HEAD') {
+            $label = if ($ref -eq 'HEAD') { 'candidate' } else { $ref.Substring(0,7) }
+            git archive $ref --output="$label.zip"
+            if ($LASTEXITCODE) { throw 'archive' }
+            Expand-Archive -LiteralPath "$label.zip" -DestinationPath "$label"
+            & "./$label/build.ps1" -SkipTests
+            if ($LASTEXITCODE) { throw 'build' }
+            $path = (Get-ChildItem "./$label/artifacts/*/HackNyang.SCC.exe").FullName
+            $targets += "$label=$path"
+          }
+          ./tests/measure.ps1 -Exe $targets -Rounds 7 -Out real.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: crossover
+          path: real.json
+          if-no-files-found: error
+          retention-days: 14
