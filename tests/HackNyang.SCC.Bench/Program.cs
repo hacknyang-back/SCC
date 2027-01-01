@@ -40,6 +40,7 @@ internal static partial class Program
         if (args is ["--compare", var before, var after]) { Compare(before, after); return 0; }
         try
         {
+            if (Arg("--sample") is { } root) { ComposeSample(root); return 0; }
             if (args.Contains("--layout"))
             {
                 try { LayoutChecks.Run(Temp); return 0; }
