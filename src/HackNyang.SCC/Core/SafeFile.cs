@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Security.AccessControl;
 using System.Text;
 
 namespace HackNyang.SCC.Core;
@@ -13,27 +14,39 @@ internal static class SafeFile
     public static void Write(string path, Action<Stream> write)
     {
         var tmp = Path.Combine(Path.GetDirectoryName(path) ?? "", ".scc-" + Guid.NewGuid().ToString("N") + ".tmp");
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (FileNotFoundException) { attributes = 0; }
+
+        // 기존 파일의 권한을 확인하지 못하면 더 넓은 폴더 기본 권한으로 내용을 쓰지 않는다.
+        var acl = attributes == 0 ? null : new FileInfo(path).GetAccessControl(AccessControlSections.Access);
+        bool created = false;
         try
         {
-            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var fs = acl == null
+                ? new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+                : new FileInfo(tmp).Create(FileMode.CreateNew, FileSystemRights.Write | FileSystemRights.ReadPermissions,
+                    FileShare.None, 4096, FileOptions.None, acl))
             {
+                created = true;
                 write(fs);
-                fs.Flush(true); // 이름부터 바뀌고 내용은 아직 메모리에만 있는 순간에 전원이 나가면 빈 파일이 남는다
+                fs.Flush(true);
             }
-            Swap(tmp, path);
+            if (acl == null)
+            {
+                File.Move(tmp, path); // 저장 중 같은 이름이 생겼다면 덮어쓰지 않는다
+                return;
+            }
+            var flags = attributes & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.NotContentIndexed);
+            if (flags != 0) File.SetAttributes(tmp, flags | FileAttributes.Archive);
+            File.Replace(tmp, path, null, ignoreMetadataErrors: false);
         }
         catch
         {
-            try { if (File.Exists(path)) File.Delete(tmp); } catch { } // 앞의 파일이 사라졌다면 방금 쓴 것이 하나뿐인 사본이다
+            // 기존 파일까지 사라졌다면 다 쓴 임시 파일이 유일한 사본일 수 있다.
+            try { if (created && (acl == null || File.Exists(path))) File.Delete(tmp); } catch { }
             throw;
         }
-    }
-
-    /// <summary>동기화나 백신이 앞의 파일을 읽고 있으면 이름 바꾸기는 거절되지만, 느린 대신 바꿔치기는 된다.</summary>
-    private static void Swap(string tmp, string path)
-    {
-        try { File.Move(tmp, path, true); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && File.Exists(path)) { File.Replace(tmp, path, null); }
     }
 
     public static void WriteText(string path, string content) => Write(path, s => s.Write(new UTF8Encoding(false).GetBytes(content)));
