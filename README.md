@@ -9,7 +9,9 @@
 - 광고, 회원가입, 업로드, 사용 통계, AI, 서버 연결이 없습니다. SCC는 파일을 이 PC의 정한 폴더에만 저장하고 어디로도 보내지 않습니다([Windows가 보내는 경우](#화면이-밖으로-나갈-수-있는-때)는 따로 있습니다).
 - 키보드 후킹을 쓰지 않습니다. 전역 단축키는 Windows `RegisterHotKey`만 씁니다.
 
-**[최신 버전 내려받기](https://github.com/hacknyang-back/SCC/releases/latest)** · [0.3.0 후보와 시험 범위](docs/releases/0.3.0.md) · [0.2.0 기록](docs/releases/0.2.0.md) · [변경 내역](CHANGELOG.md) · [로드맵](NEXT.md) · [만든 이야기와 고친 약점](docs/HISTORY.md) · [아직 확인하지 못한 것](docs/TO_VERIFY.md)
+**[최신 버전 내려받기](https://github.com/hacknyang-back/SCC/releases/latest)** · [0.3.0 배포 안내](https://github.com/hacknyang-back/SCC/releases/tag/v0.3.0) · [수업과 교재 사용 설명서](https://github.com/hacknyang-back/SCC/blob/v0.3.0/docs/USAGE.md) · [0.2.0 기록](docs/releases/0.2.0.md) · [변경 내역](CHANGELOG.md) · [로드맵](NEXT.md) · [만든 이야기와 고친 약점](docs/HISTORY.md) · [아직 확인하지 못한 것](docs/TO_VERIFY.md)
+
+새 폴더에서 시작하세요. **ZIP과 EXE의 SHA-256**을 같은 버전의 `SHA256SUMS.txt`와 대조합니다. 기존 사용자는 설정과 개인 강의를 백업하고 트레이에서 구판을 종료한 뒤 전환하세요. [검증 명령과 복원 방법](https://github.com/hacknyang-back/SCC/blob/v0.3.0/docs/USAGE.md#수업-직전)
 
 ## 처음 30초
 
