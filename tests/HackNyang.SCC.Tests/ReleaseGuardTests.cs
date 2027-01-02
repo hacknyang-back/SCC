@@ -57,6 +57,41 @@ public class ReleaseGuardTests
     }
 
     [Fact]
+    public void Shared_readers_keep_the_old_bytes_and_new_opens_see_the_full_save()
+    {
+        using var dir = new TempDir();
+        var path = Path.Combine(dir.Path, "한글 장면.json");
+        SafeFile.WriteText(path, "장면 0");
+        File.SetAttributes(path, FileAttributes.Hidden);
+        for (int i = 1; i <= 30; i++)
+        {
+            using var reader = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete));
+            SafeFile.WriteText(path, $"장면 {i}");
+            Assert.Equal($"장면 {i - 1}", reader.ReadToEnd());
+            Assert.Equal($"장면 {i}", File.ReadAllText(path));
+            Assert.True(File.GetAttributes(path).HasFlag(FileAttributes.Hidden));
+        }
+        Assert.Single(Directory.EnumerateFiles(dir.Path));
+    }
+
+    [Fact]
+    public void Read_only_target_is_never_replaced()
+    {
+        using var dir = new TempDir();
+        var path = Path.Combine(dir.Path, "locked.json");
+        SafeFile.WriteText(path, "old");
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        try
+        {
+            Assert.ThrowsAny<Exception>(() => SafeFile.WriteText(path, "new"));
+            Assert.Equal("old", File.ReadAllText(path));
+            Assert.True(File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly));
+            Assert.Single(Directory.EnumerateFiles(dir.Path));
+        }
+        finally { File.SetAttributes(path, FileAttributes.Normal); }
+    }
+
+    [Fact]
     public void Failed_first_write_removes_incomplete_data()
     {
         using var dir = new TempDir();
