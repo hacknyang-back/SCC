@@ -29,6 +29,9 @@ public sealed class CompareWindow : Window
     private readonly TextBlock _toast = new() { Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
     private Matrix _m = Matrix.Identity;
     private Point? _pan;
+    private bool _both, _after;
+    private readonly Grid _pair = new() { Margin = new Thickness(14, 0, 14, 14) };
+    private readonly int _revL, _revR;
     private Grid _paneL = null!, _paneR = null!;
 
     public CompareWindow(IAppHost host, Scene left, Scene right, MonitorInfo monitor, IntPtr returnTo)
@@ -42,7 +45,10 @@ public sealed class CompareWindow : Window
         Width = monitor.Bounds.Width / monitor.DpiScale; Height = monitor.Bounds.Height / monitor.DpiScale;
 
         var root = new DockPanel();
-        var bar = new StackPanel { Orientation = Orientation.Horizontal };
+        _revL = left.DrawingRevision; _revR = right.DrawingRevision;
+        var bar = new WrapPanel();
+        bar.Children.Add(Btn("swap", "전·후  Space", Flip));
+        bar.Children.Add(Btn("recall", "나란히", () => { _both = !_both; LayoutPair(); }));
         bar.Children.Add(Btn("swap", "좌우 교체", Swap));
         bar.Children.Add(Btn("zoomReset", "원래 배율", () => { _m = Matrix.Identity; ApplyZoom(); }));
         bar.Children.Add(Btn("copy", "비교 화면 복사", Copy));
@@ -58,7 +64,7 @@ public sealed class CompareWindow : Window
         DockPanel.SetDock(shell, Dock.Top);
         root.Children.Add(shell);
 
-        var grid = new Grid { Margin = new Thickness(14, 0, 14, 14) };
+        var grid = _pair;
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -70,8 +76,20 @@ public sealed class CompareWindow : Window
         root.Children.Add(grid);
         Content = root;
 
-        Render();
-        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control) Copy(); else if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) Save(); };
+        bool locked = !Comparison.Aligned(left, right) && (left.Protected || right.Protected);
+        if (locked) BuildReview(bar);
+        else { Render(); LayoutPair(); }
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.IsRepeat) { e.Handled = true; return; }
+            if (e.Key == Key.Escape) Close();
+            else if (locked) return;
+            else if (e.Key is Key.Space or Key.F4 && Keyboard.Modifiers == ModifierKeys.None) Flip();
+            else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control) Copy();
+            else if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) Save();
+            else return;
+            e.Handled = true;
+        };
         SourceInitialized += (_, _) =>
         {
             var h = new WindowInteropHelper(this).Handle;
@@ -82,7 +100,73 @@ public sealed class CompareWindow : Window
         EventHandler displayChanged = (_, _) => Dispatcher.BeginInvoke(() => { if (IsLoaded && !Monitors.Exists(_monitor.Bounds)) Close(); });
         SystemEvents.DisplaySettingsChanged += displayChanged;
         Closed += (_, _) => SystemEvents.DisplaySettingsChanged -= displayChanged;
-        Closed += (_, _) => { if (_returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo)) NativeMethods.ForceForeground(_returnTo); };
+        bool restore = false;
+        Closing += (_, _) => restore = IsActive;
+        Closed += (_, _) =>
+        {
+            if (restore && _returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo) && NativeMethods.GetForegroundWindow() == IntPtr.Zero)
+                NativeMethods.SetForegroundWindow(_returnTo);
+        };
+    }
+
+    // 좌표를 맞출 수 없으면 양쪽을 모두 비운 채 연다. 명시적으로 고른 한 장만 확인한다.
+    private void BuildReview(WrapPanel bar)
+    {
+        _paneL.Visibility = _paneR.Visibility = Visibility.Collapsed;
+        bar.Children.Clear();
+        var cover = new TextBlock
+        {
+            Text = "보호 위치가 달라 비교와 복사를 잠갔습니다.\n화면 공유를 끄고 한 장씩 확인하세요.",
+            Foreground = Brushes.White, TextAlignment = TextAlignment.Center, FontSize = 18,
+            VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap
+        };
+        Grid.SetColumnSpan(cover, 3);
+        _pair.Children.Add(cover);
+        void Clear()
+        {
+            _imgL.Source = _imgR.Source = null;
+            _paneL.Visibility = _paneR.Visibility = Visibility.Collapsed;
+            cover.Visibility = Visibility.Visible;
+        }
+        void Inspect(Scene scene, string label)
+        {
+            Clear();
+            _m = Matrix.Identity;
+            ApplyZoom();
+            try
+            {
+                _imgL.Source = Renderer.Flatten(scene.Image, scene.State);
+                _capL.Text = label + " · 단독 확인 · 반대편 보호는 적용되지 않습니다";
+                Grid.SetColumnSpan(_paneL, 3);
+                cover.Visibility = Visibility.Collapsed;
+                _paneL.Visibility = Visibility.Visible;
+            }
+            catch (Exception ex) { Clear(); cover.Text = "장면을 읽지 못했습니다."; Core.Log.Error("단독 확인 실패", ex); }
+        }
+        bar.Children.Add(Btn("recall", "이전만 확인", () => Inspect(_left, "이전")));
+        bar.Children.Add(Btn("recall", "이후만 확인", () => Inspect(_right, "이후")));
+        bar.Children.Add(Btn("clear", "다시 가리기", Clear));
+        bar.Children.Add(Btn("close", "닫기  Esc", Close));
+        Deactivated += (_, _) => Clear();
+    }
+
+    private void Flip()
+    {
+        _both = false;
+        _after = !_after;
+        LayoutPair();
+    }
+
+    private void LayoutPair()
+    {
+        _paneL.Visibility = _both || !_after ? Visibility.Visible : Visibility.Collapsed;
+        _paneR.Visibility = _both || _after ? Visibility.Visible : Visibility.Collapsed;
+        Grid.SetColumn(_paneR, _both && _pair.Children[0] == _paneL ? 2 : 0);
+        Grid.SetColumn(_paneL, _both && _pair.Children[0] == _paneR ? 2 : 0);
+        Grid.SetColumnSpan(_paneR, _both ? 1 : 3);
+        Grid.SetColumnSpan(_paneL, _both ? 1 : 3);
+        _toast.Text = !Comparison.Aligned(_left, _right) ? "크기·범위 다름 · 비율 유지"
+            : _left.Protected || _right.Protected ? "양쪽 보호 합침 · 공유 전 두 장 확인" : "";
     }
 
     private Grid Pane(Image img, Grid zoom, TextBlock cap)
@@ -133,8 +217,8 @@ public sealed class CompareWindow : Window
 
     private void Render()
     {
-        _leftImg = Renderer.Flatten(_left.Image, _left.State);
-        _rightImg = Renderer.Flatten(_right.Image, _right.State);
+        _leftImg = Comparison.Render(_left, _right);
+        _rightImg = Comparison.Render(_right, _left);
         _imgL.Source = _leftImg;
         _imgR.Source = _rightImg;
         _capL.Text = $"이전 · {_left.CapturedAt:HH:mm:ss} · {_leftImg.PixelWidth}×{_leftImg.PixelHeight}";
@@ -143,8 +227,11 @@ public sealed class CompareWindow : Window
 
     private void Swap()
     {
-        (_left, _right) = (_right, _left);
-        Render();
+        _both = true;
+        int col = _pair.Children.IndexOf(_paneL);
+        _pair.Children.Remove(_paneL);
+        _pair.Children.Insert(1 - col, _paneL);
+        LayoutPair();
     }
 
     private Button Btn(string icon, string text, Action click)
@@ -161,8 +248,10 @@ public sealed class CompareWindow : Window
     public static BitmapSource Compose(BitmapSource a, BitmapSource b, int gap = 16)
     {
         int h = Math.Max(a.PixelHeight, b.PixelHeight);
+        double ratio = (double)a.PixelWidth / a.PixelHeight + (double)b.PixelWidth / b.PixelHeight;
+        h = Math.Max(1, Math.Min(h, (int)Math.Min(16384, Math.Min((16384 - gap) / ratio, Math.Sqrt(64_000_000 / ratio)))));
         double sa = h / (double)a.PixelHeight, sb = h / (double)b.PixelHeight;
-        int wa = (int)Math.Round(a.PixelWidth * sa), wb = (int)Math.Round(b.PixelWidth * sb);
+        int wa = Math.Max(1, (int)Math.Round(a.PixelWidth * sa)), wb = Math.Max(1, (int)Math.Round(b.PixelWidth * sb));
         var dv = new DrawingVisual();
         RenderOptions.SetBitmapScalingMode(dv, BitmapScalingMode.HighQuality);
         using (var dc = dv.RenderOpen())
@@ -179,13 +268,15 @@ public sealed class CompareWindow : Window
 
     private void Copy()
     {
-        var img = Compose(_leftImg, _rightImg);
+        if (_left.DrawingRevision != _revL || _right.DrawingRevision != _revR) { Close(); return; }
+        var img = !_both ? (_after ? _rightImg : _leftImg) : _pair.Children[0] == _paneL ? Compose(_leftImg, _rightImg) : Compose(_rightImg, _leftImg);
         _toast.Text = _host.CopyImage(img, out var err) ? "비교 화면을 복사했습니다" : "복사 실패: " + err;
     }
 
     private void Save()
     {
-        var img = Compose(_leftImg, _rightImg);
+        if (_left.DrawingRevision != _revL || _right.DrawingRevision != _revR) { Close(); return; }
+        var img = !_both ? (_after ? _rightImg : _leftImg) : _pair.Children[0] == _paneL ? Compose(_leftImg, _rightImg) : Compose(_rightImg, _leftImg);
         var path = _host.SaveImage(img, false, out var err);
         _toast.Text = path != null ? "저장: " + System.IO.Path.GetFileName(path) : "저장 실패: " + err;
     }

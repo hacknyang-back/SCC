@@ -23,7 +23,19 @@ public sealed class SceneImage
     private WeakReference<BitmapSource>? _recent;
     private byte[]? _packed;
     private string? _file;
+    private (long Size, DateTime Modified)? _stamp;
+    private static (long, DateTime) Stamp(FileStream fs) => (fs.Length, File.GetLastWriteTimeUtc(fs.SafeFileHandle));
     private BitmapSource? _thumb;
+    private bool _inRecall;
+
+    internal void SetInRecall(bool value)
+    {
+        lock (_gate)
+        {
+            _inRecall = value;
+            if (!value) _thumb = null;
+        }
+    }
     /// <summary>같은 화면으로 보이는 앞 장면. 압축한 뒤 바이트까지 같으면 한 벌을 함께 쓴다.</summary>
     private SceneImage? _lookalike;
 
@@ -44,7 +56,7 @@ public sealed class SceneImage
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         var frame = PixelTools.OpenPng(fs, BitmapCreateOptions.DelayCreation);
         if ((long)frame.PixelWidth * frame.PixelHeight > MaxFilePixels) throw new InvalidDataException($"그림이 너무 큽니다({frame.PixelWidth}×{frame.PixelHeight}).");
-        return new SceneImage(path, frame.PixelWidth, frame.PixelHeight);
+        return new SceneImage(path, frame.PixelWidth, frame.PixelHeight) { _stamp = Stamp(fs) };
     }
 
     /// <summary>지금 메모리에 쥐고 있는 크기.</summary>
@@ -78,7 +90,12 @@ public sealed class SceneImage
                 try
                 {
                     using var fs = new FileStream(_file!, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    image = PixelTools.Decode(fs);
+                    if (_stamp is { } stamp && Stamp(fs) != stamp)
+                        throw new InvalidDataException("열어 둔 원본 파일이 바뀌었습니다. 강의를 다시 열어 확인하세요.");
+                    var frame = PixelTools.OpenPng(fs, BitmapCreateOptions.PreservePixelFormat);
+                    if (frame.PixelWidth != Width || frame.PixelHeight != Height)
+                        throw new InvalidDataException("열어 둔 원본의 크기가 달라졌습니다.");
+                    image = PixelTools.Copy(frame);
                 }
                 catch (Exception ex) { throw new IOException($"장면 원본을 읽지 못했습니다: {_file}", ex); }
             }
@@ -87,8 +104,27 @@ public sealed class SceneImage
         }
     }
 
+    // 다른 프로젝트의 파일을 덮어쓰지 않고, 여러 장을 담아도 보이는 장면만 푼다.
+    internal SceneImage Fork()
+    {
+        lock (_gate)
+        {
+            if (_raw != null) return new SceneImage(_raw);
+            return new SceneImage(_file!, Width, Height) { _packed = _packed, _stamp = _stamp };
+        }
+    }
+
     /// <summary>같은 픽셀이 파일로 저장되었다. 이후에는 파일에서 되살릴 수 있다.</summary>
-    public void AttachFile(string path) { lock (_gate) _file = path; }
+    public void AttachFile(string path, bool created = false)
+    {
+        lock (_gate)
+        {
+            if (!created && _file == path && _stamp != null) return;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            _stamp = Stamp(fs);
+            _file = path;
+        }
+    }
 
     /// <summary>풀린 비트맵을 내려놓는다. 파일이 없으면 먼저 압축한다(시간이 걸리므로 작업 스레드에서 부른다).</summary>
     public void Settle()
@@ -100,7 +136,9 @@ public sealed class SceneImage
             needPack = _packed == null && (_file == null || !File.Exists(_file));
         }
         if (raw == null) return;
-        _ = Thumbnail();
+        bool preview;
+        lock (_gate) preview = _inRecall;
+        if (preview) _ = Thumbnail();
         var packed = needPack ? PixelTools.EncodePng(raw) : null;
         if (packed != null && _lookalike?.Packed is { } same && same.AsSpan().SequenceEqual(packed)) packed = same;
         lock (_gate)
@@ -117,9 +155,9 @@ public sealed class SceneImage
     {
         lock (_gate) if (_thumb != null) return _thumb;
         var src = Get();
-        double k = Math.Min(1, ThumbWidth / (double)Width);
+        double k = Math.Min(1, ThumbWidth / (double)Math.Max(Width, Height));
         BitmapSource t = k >= 1 ? src : PixelTools.Copy(new TransformedBitmap(src, new ScaleTransform(k, k)));
-        lock (_gate) return _thumb ??= t;
+        lock (_gate) return _inRecall ? (_thumb ??= t) : t;
     }
 }
 
@@ -142,17 +180,30 @@ public static class PixelTools
         finally { NativeMemory.Free(mem); }
     }
 
+    /// <summary>GDI의 네 번째 바이트는 알파가 아니다. Bgr32로 읽으면 버퍼 전체를 고쳐 쓸 필요가 없다.</summary>
+    internal static BitmapSource FromGdi(IntPtr bits, int w, int h)
+    {
+        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, bits, checked(w * h * 4), w * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
     /// <summary>32비트 픽셀 메모리로 불투명 비트맵을 만든다(알파를 제자리에서 255 로 맞춘다).</summary>
     public static unsafe BitmapSource FromMemory(IntPtr bits, int w, int h)
     {
-        var px = new Span<uint>((void*)bits, checked(w * h));
+        MakeOpaque(bits, checked(w * h * 4));
+        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, bits, checked(w * h * 4), w * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    internal static unsafe void MakeOpaque(IntPtr bits, int bytes)
+    {
+        var px = new Span<uint>((void*)bits, bytes / 4);
         var vec = MemoryMarshal.Cast<uint, System.Numerics.Vector<uint>>(px);
         var alpha = new System.Numerics.Vector<uint>(0xFF000000);
         for (int i = 0; i < vec.Length; i++) vec[i] |= alpha;
         for (int i = vec.Length * System.Numerics.Vector<uint>.Count; i < px.Length; i++) px[i] |= 0xFF000000;
-        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, bits, checked(w * h * 4), w * 4);
-        bmp.Freeze();
-        return bmp;
     }
 
     private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];

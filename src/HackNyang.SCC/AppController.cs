@@ -184,6 +184,8 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
     /// <summary>강의 화면을 덮는 창이 떠 있다. 이때 확인 창을 띄우면 그 창까지 잠긴다.</summary>
     public bool OverlayOpen => _busy || _freeze != null || _live != null || _app.Windows.OfType<CompareWindow>().Any();
 
+    internal bool EditingSelection(List<Scene> scenes) => _freeze != null && scenes.Contains(_freeze.CurrentScene);
+
     public void Notify(string title, string text) => _tray?.Balloon(title, text);
 
     public void Exit()
@@ -221,7 +223,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     private bool CanStartCapture()
     {
-        if (_busy) return false;
+        if (_busy || _app.Windows.OfType<CompareWindow>().Any()) return false;
         if (_freeze != null)
         {
             // 이미 판서 중이면 그 창을 앞으로.
@@ -393,16 +395,50 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public void OnSceneChanged(Scene scene)
     {
+        _sessionWindow?.DrawingChanged(scene);
+        if (scene.Source == "board" && Session?.Contains(scene) != true) return;
         if (scene != _editScene)
         {
-            Recall.Offer(scene, scene);
-            if (Session != null && (scene.Kept || (Settings.Session.RecordOnFirstStroke && scene.HasAnnotations)) && !Session.Contains(scene))
+            if (scene.Source != "board") Recall.Offer(scene, scene);
+            if (Session != null && Session.ShouldRecord(scene, Settings.Session.RecordOnFirstStroke) && !Session.Contains(scene) && scene.ProjectFolder == null)
             {
                 Session.Add(scene);
-                TrySave(() => Session.SaveScene(scene));
+                WritePending(Session);
             }
         }
-        SaveSoon();
+        if (scene == _editScene || Session?.Contains(scene) == true) SaveSoon();
+    }
+
+    public string Collect(Scene source, bool separate)
+    {
+        if (Session is not { } session) return "세션 관리에서 먼저 기록을 시작하세요";
+        var selected = session.Collect(source, separate);
+        if (selected != source && !selected.Pixels.IsSettled) PixelTools.RunInBackground(selected.Pixels.Settle);
+        WritePending(session);
+        return selected.Dirty ? "교재에 담는 중" : "이미 담은 장면입니다";
+    }
+
+    private async void WritePending(LectureSession session)
+    {
+        if (session.Writing) return;
+        try
+        {
+            await session.FlushAsync(s =>
+            {
+                if (session.ManualOnly && _freeze?.CurrentScene == s) _freeze.ShowToast("교재에 저장됨", 1.2);
+            }, respectDelay: true);
+            if (Session != session) return;
+            if (session.Unsaved == 0) { _saveFailed = false; return; }
+            if (session.SaveError != null && !_saveFailed)
+            {
+                _saveFailed = true;
+                string reason = $"미저장 {session.Unsaved}장 · {session.SaveError} · 30초 후 재시도";
+                _freeze?.ShowToast(reason, 4);
+                _tray?.Balloon("강의 세션에 저장하지 못했습니다", reason, warning: true);
+            }
+            SaveSoon();
+        }
+        catch (Exception ex) { TrySave(() => throw new IOException("저장 중단 · 다시 시도합니다", ex)); }
     }
 
     /// <summary>한 화면에 오래 그려도 몇 초 안에 디스크에 남긴다(갑자기 꺼졌을 때 첫 획만 남지 않게).</summary>
@@ -422,11 +458,9 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
                 }
                 _saveTimer.Interval = SaveEvery;
                 _retryAt = 0;
-                var current = _freeze?.CurrentScene;
                 var saves = new List<Action>();
                 if (_editScene is { Dirty: true } && _saveEdit is { } save) saves.Add(save);
-                if (Session is { } session)
-                    foreach (var s in session.Scenes.Where(s => s.Dirty).OrderByDescending(s => s == current)) saves.Add(() => session.SaveScene(s));
+                if (Session is { } session) WritePending(session);
                 var watch = Stopwatch.StartNew();
                 if (TrySave(saves.ToArray())) _saveTimer.Interval = Longer(SaveEvery, watch.Elapsed);
             };
@@ -479,8 +513,10 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public void OnSceneLeft(Scene scene)
     {
-        if (scene != _editScene) Recall.Offer(scene, scene);
-        if (Session != null && Session.Contains(scene) && scene.Dirty) TrySave(() => Session.SaveScene(scene));
+        if (scene.Source == "board" && Session?.Contains(scene) != true) return;
+        if (scene != _editScene && scene.Source != "board") Recall.Offer(scene, scene);
+        if (Session != null && Session.Contains(scene) && scene.Dirty) WritePending(Session);
+        if (scene.Source == "board") return;
         bool saved = scene.AutoSavedPath != null && File.Exists(scene.AutoSavedPath);
         if (Settings.Save.AutoSave && scene.HasAnnotations && !(saved && scene.AutoSavedRevision == scene.Revision))
         {
@@ -498,26 +534,26 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
             _autoSaveFailed = problem != null;
         }
         // 판서 화면을 켠 채 장면을 오갈 때도 떠난 장면은 압축해 둔다.
-        if (!scene.Pixels.IsSettled && (Recall.Contains(scene) || Session?.Contains(scene) == true)) PixelTools.RunInBackground(scene.Pixels.Settle);
+        if (!scene.Pixels.IsSettled && (Recall.Contains(scene) || Session?.Contains(scene) == true))
+        {
+            // Esc의 창 닫기와 포커스 반납이 끝나고 나서 압축 스레드를 시작한다. 저장 예약은 위에서 이미 끝났다.
+            var pixels = scene.Pixels;
+            _app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                if (!pixels.IsSettled) PixelTools.RunInBackground(pixels.Settle);
+            }));
+        }
     }
 
     public bool CopyImage(BitmapSource bmp, out string? error)
     {
-        error = null;
-        for (int i = 0; i < 6; i++)
+        try
         {
-            try
-            {
-                Clipboard.SetImage(bmp);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                error = "클립보드를 다른 프로그램이 사용 중입니다. (" + ex.Message + ")";
-                Thread.Sleep(60);
-            }
+            ImageClipboard.Write(_tray?.Handle ?? IntPtr.Zero, bmp);
+            error = null;
+            return true;
         }
-        return false;
+        catch (Exception ex) { error = ex.Message; return false; }
     }
 
     public string SaveFolder => string.IsNullOrWhiteSpace(Settings.Save.Folder) ? AppInfo.DefaultPicturesFolder : Settings.Save.Folder!;
@@ -569,7 +605,12 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public void OpenCompare(Scene left, Scene right, MonitorInfo monitor, IntPtr returnTo)
     {
-        try { new CompareWindow(this, left, right, monitor, returnTo).Show(); }
+        try
+        {
+            var compare = new CompareWindow(this, left, right, monitor, returnTo);
+            compare.Show();
+            _freeze?.Finish();
+        }
         catch (Exception ex)
         {
             Log.Error("비교 창을 열지 못함", ex);
@@ -595,14 +636,17 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
 
     public string ProjectsRoot => string.IsNullOrWhiteSpace(Settings.Session.ProjectsFolder) ? AppInfo.DefaultProjectsFolder : Settings.Session.ProjectsFolder!;
 
-    public void StartSession()
+    public void StartSession() => BeginSession(false);
+    public void StartSelectedSession() => BeginSession(true);
+
+    private void BeginSession(bool manualOnly)
     {
         if (Session != null) return;
         try
         {
-            Session = LectureSession.Create(ProjectsRoot);
+            Session = manualOnly ? LectureSession.SelectedOnly(ProjectsRoot) : LectureSession.Create(ProjectsRoot);
             UpdateTrayTip();
-            _tray?.Balloon("강의 세션 기록 시작", $"판서한 장면이 '{Session.Doc.Name}' 프로젝트에 저장됩니다.");
+            _tray?.Balloon("강의 세션 기록 시작", manualOnly ? "직접 담은 장면만 기록합니다. 정지 화면에서 Ctrl+Enter" : $"판서한 장면이 '{Session.Doc.Name}' 프로젝트에 저장됩니다.");
             _sessionWindow?.SessionChanged();
         }
         catch (Exception ex)
@@ -712,7 +756,7 @@ public sealed class AppController : IAppHost, IAppHostLive, IDisposable
             ? Item("session", "강의 세션 기록 시작", StartSession)
             : Item("session", "강의 세션 기록 종료", EndSession));
         menu.Items.Add(Item("folder", "강의 세션 관리·교재 내보내기", () => OpenSessionManager()));
-        menu.Items.Add(Item("clear", "임시 기록 지금 비우기", () => { Recall.Clear(); _tray?.Balloon("임시 기록을 비웠습니다", "저장한 프로젝트와 파일은 그대로입니다."); }, null, Recall.Scenes.Count > 0));
+        menu.Items.Add(Item("clear", "임시 기록 지금 비우기", () => { Recall.Clear(); _tray?.Balloon("임시 기록을 비웠습니다", "저장한 프로젝트와 파일은 그대로입니다."); }, null, Recall.Scenes.Count > 0 || Recall.Baseline != null));
         menu.Items.Add(Sep());
         menu.Items.Add(Item("settings", "설정", () => OpenSettings()));
         menu.Items.Add(Item("power", "종료", Exit));

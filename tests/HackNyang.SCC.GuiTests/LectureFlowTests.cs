@@ -360,6 +360,32 @@ public class LectureFlowTests
     }
 
     [Fact]
+    public void Different_protected_crops_start_covered_and_cannot_be_flipped_or_copied()
+    {
+        var w = _f.OpenFreeze();
+        var scene = w.CurrentScene;
+        var c = _f.Ui(() =>
+        {
+            Clipboard.SetText("unchanged");
+            var before = new Scene { Image = scene.Image };
+            before.Apply(s => s.Crop = new(10, 10, 160, 90));
+            Call(w, "ComparePair", before, scene);
+            return Application.Current.Windows.OfType<CompareWindow>().Single();
+        });
+        Input.Keys(0x20);
+        Input.Keys(Input.Ctrl, (byte)'C');
+        _f.Ui(() =>
+        {
+            Assert.Null(Field<Image>(c, "_imgL")!.Source);
+            Assert.Null(Field<Image>(c, "_imgR")!.Source);
+            Assert.Equal("unchanged", Clipboard.GetText());
+        });
+        Input.Keys(Input.Esc);
+        Assert.True(Wait(() => _f.Ui(() => !c.IsLoaded)));
+        _f.AssertNoErrors();
+    }
+
+    [Fact]
     public void Compare_zoom_keeps_the_point_under_the_mouse()
     {
         var w = _f.OpenFreeze();
@@ -493,6 +519,17 @@ public class SessionAndSettingsTests
         finally { _f.Ui(() => _f.App.Settings.Session.RecordOnFirstStroke = true); }
     }
 
+    // 첫 획은 비동기 저장한다. 글과 목록을 디스크에서 확인한 뒤에만 다음 쓰기에 잠금을 건다.
+    private FileStream LockFirstSavedScene(Scene scene)
+    {
+        Assert.True(Wait(() => _f.Ui(() => !scene.Dirty && _f.App.Session is { Writing: false }), 6000),
+            "첫 획과 프로젝트 목록 저장을 마치지 못함");
+        var saved = _f.Ui(() => LectureSession.Open(_f.App.Session!.Folder).Scenes.Single());
+        Assert.Equal(scene.Id, saved.Id);
+        Assert.Single(saved.State.Objects);
+        return File.Open(Path.Combine(scene.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None);
+    }
+
     [Fact]
     public void Lecture_that_cannot_be_saved_stays_open_for_another_try()
     {
@@ -500,7 +537,7 @@ public class SessionAndSettingsTests
         _f.OpenFreeze();
         Input.Drag(200, 300, 400, 300);
         var (folder, scene) = _f.Ui(() => (_f.App.Session!.Folder, _f.App.Session!.Scenes.Single()));
-        using (File.Open(Path.Combine(scene.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None)) // USB·동기화 폴더가 잠긴 상황
+        using (LockFirstSavedScene(scene)) // USB·동기화 폴더가 잠긴 상황
         {
             Input.Drag(200, 400, 400, 400);
             Input.Keys(Input.Esc);
@@ -532,7 +569,7 @@ public class SessionAndSettingsTests
         Input.Keys(Input.Esc);
         Wait(() => _f.Freeze == null);
         var scene = _f.Ui(() => _f.App.Session!.Scenes.Single());
-        using (File.Open(Path.Combine(scene.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+        using (LockFirstSavedScene(scene))
         {
             _f.Ui(() => scene.Dirty = true);
             _f.Post(_f.App.EndSession);
@@ -552,7 +589,7 @@ public class SessionAndSettingsTests
         var stuck = _f.Ui(() => _f.App.Session!.Scenes.Single());
         int Failures() => AppFixture.LogLines().Count(l => l.Contains("강의 세션 저장 실패"));
         int before = Failures();
-        using (File.Open(Path.Combine(stuck.ProjectFolder!, "scene.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+        using (LockFirstSavedScene(stuck))
         {
             _f.Ui(() => stuck.Dirty = true);
             _f.OpenFreeze();
@@ -578,7 +615,7 @@ public class SessionAndSettingsTests
         Input.Keys((byte)'B');
         Input.Drag(200, 200, 300, 260);
         Input.Keys((byte)'V');
-        Input.Move(250, 230); Input.Down();
+        Input.Move(250, 230); Input.ShiftDownClick();
         for (int i = 1; i <= 45; i++) { Input.Move(250 + i * 6, 230 + i * 4); Thread.Sleep(80); } // 저장 주기(3초)보다 오래 끈다
         Input.Up();
         var shown = _f.Ui(() => ((RedactAnnot)_f.Freeze!.CurrentScene.State.Objects.Single()).Rect);

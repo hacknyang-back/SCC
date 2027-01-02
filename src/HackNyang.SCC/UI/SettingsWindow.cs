@@ -36,7 +36,7 @@ public sealed class SettingsWindow : Window
         _app = app;
         Title = "설정 — HackNyang SCC";
         ThemeManager.StyleWindow(this);
-        Width = 1000; Height = 760; MinWidth = 860; MinHeight = 560;
+        Width = 1000; Height = 760; MinWidth = 380; MinHeight = 300;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); DoSave(); };
@@ -68,16 +68,17 @@ public sealed class SettingsWindow : Window
             _nav[key] = rb;
             navs.Children.Add(rb);
         }
-        side.Children.Add(navs);
+        side.Children.Add(new ScrollViewer { Content = navs, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         root.Children.Add(side);
 
         var main = new DockPanel();
         var footer = new DockPanel { Margin = new Thickness(32, 10, 32, 16) };
-        var fl = new StackPanel { Orientation = Orientation.Horizontal };
+        var fl = new WrapPanel();
         fl.Children.Add(Ui.Button("기본값 복원", ResetDefaults));
         fl.Children.Add(Ui.Button("설정 파일 위치", () => OpenFileLocation(_app.Store.FilePath), icon: "folder"));
         fl.Children.Add(Ui.Button("내보내기", ExportSettings, icon: "export"));
         fl.Children.Add(Ui.Button("가져오기", ImportSettings));
+        DockPanel.SetDock(fl, Dock.Top);
         footer.Children.Add(fl);
         _saveState.HorizontalAlignment = HorizontalAlignment.Right;
         _saveState.SetResourceReference(TextBlock.ForegroundProperty, "Scc.SubText");
@@ -88,8 +89,9 @@ public sealed class SettingsWindow : Window
         main.Children.Add(scroll);
         Grid.SetColumn(main, 1);
         root.Children.Add(main);
-        Content = root;
-
+        var layout = new AdaptiveColumns(root, ["설정 목록", "상세 설정"], 1, 860, 610, 360);
+        Content = layout;
+        foreach (var link in _nav.Values) link.Click += (_, _) => layout.SelectColumn(1);
         ShowPage(page ?? "general");
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && Keyboard.FocusedElement is not HotkeyBox) Close(); };
         Closed += (_, _) => { if (_saveTimer.IsEnabled) { _saveTimer.Stop(); DoSave(); } };
@@ -179,6 +181,9 @@ public sealed class SettingsWindow : Window
             Ui.Row("투명도", null, Ui.Slider(0.4, 1, S.Toolbar.Opacity, 0.02, Pct, v => { S.Toolbar.Opacity = v; Changed(); })),
             Ui.Row("현재 도구 표시", "판서 화면 왼쪽 아래에 고른 도구와 크기를 보여 줍니다. 복사·저장 결과에는 들어가지 않습니다.", Ui.Switch(S.Toolbar.ShowCurrentTool, v => { S.Toolbar.ShowCurrentTool = v; Changed(); }))
         )));
+        p.Children.Add(Ui.H2("도구 순서와 줄 구성"));
+        p.Children.Add(Ui.Sub("도구를 선택한 뒤 순서를 바꾸거나 새 줄을 시작하세요. 세로 배치에서는 줄이 열이 됩니다. 숨긴 도구도 단축키로 쓸 수 있습니다."));
+        p.Children.Add(ToolbarEditor());
         p.Children.Add(Ui.H2("팔레트 (1~6 키)"));
         var pal = new WrapPanel();
         for (int i = 0; i < S.Toolbar.Palette.Count; i++)
@@ -198,6 +203,63 @@ public sealed class SettingsWindow : Window
             p.Children.Add(Ui.Card(rc, new Thickness(14)));
         }
         return p;
+    }
+
+    private UIElement ToolbarEditor()
+    {
+        var list = new ListBox { Height = 190, Margin = new Thickness(0, 6, 0, 8) };
+        System.Windows.Automation.AutomationProperties.SetName(list, "도구 순서와 줄");
+        var buttons = new WrapPanel();
+        var up = Ui.Button("위로", () => Move(-1));
+        var down = Ui.Button("아래로", () => Move(1));
+        var split = Ui.Button("새 줄 시작", () => Toggle(false));
+        var hide = Ui.Button("숨기기", () => Toggle(true));
+        var reset = Ui.Button("구성 기본값 복원", () => { S.Toolbar.Items = ToolbarLayout.Defaults(); Refresh(0); });
+        foreach (var b in new[] { up, down, split, hide, reset }) buttons.Children.Add(b);
+
+        void Move(int delta)
+        {
+            var items = S.Toolbar.Items;
+            int i = list.SelectedIndex, j = i + delta;
+            if (i < 0 || j < 0 || j >= items.Count) return;
+            // 줄 경계는 자리에 남겨 두고 도구만 바꾼다.
+            (items[i], items[j]) = (items[j] with { NewRow = items[i].NewRow }, items[i] with { NewRow = items[j].NewRow });
+            Refresh(j);
+        }
+        void Toggle(bool visibility)
+        {
+            int i = list.SelectedIndex;
+            if (i < 0) return;
+            var item = S.Toolbar.Items[i];
+            S.Toolbar.Items[i] = visibility ? item with { Hidden = !item.Hidden } : item with { NewRow = !item.NewRow };
+            Refresh(i);
+        }
+        void Refresh(int index, bool save = true)
+        {
+            list.Items.Clear();
+            int row = 1;
+            foreach (var item in S.Toolbar.Items)
+            {
+                if (item.NewRow) row++;
+                list.Items.Add($"{row}줄   {(item.NewRow ? "┌ " : "   ")}{item.Label}{(item.Hidden ? "   (숨김)" : "")}");
+            }
+            list.SelectedIndex = index;
+            list.ScrollIntoView(list.SelectedItem);
+            if (save) Changed();
+        }
+        list.SelectionChanged += (_, _) =>
+        {
+            int i = list.SelectedIndex;
+            if (i < 0) return;
+            var item = S.Toolbar.Items[i];
+            up.IsEnabled = split.IsEnabled = i > 0;
+            down.IsEnabled = i + 1 < S.Toolbar.Items.Count;
+            split.Content = item.NewRow ? "앞줄에 붙이기" : "새 줄 시작";
+            hide.Content = item.Hidden ? "표시하기" : "숨기기";
+            hide.IsEnabled = item.Hidden || S.Toolbar.Items.Count(x => !x.Hidden) > 1;
+        };
+        Refresh(0, false);
+        return Ui.Card(new StackPanel { Children = { list, buttons } });
     }
 
     private UIElement PenPage()

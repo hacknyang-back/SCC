@@ -22,7 +22,7 @@ public sealed record Report(string Version, string Date, string Os, int Cpus, Li
 ///   ... --compare 전.json 후.json     두 결과를 표로 견준다
 /// 창을 띄우지 않고, 화면도 클립보드도 건드리지 않는다. 파일은 임시 폴더에만 쓰고 지운다.
 /// </summary>
-internal static class Program
+internal static partial class Program
 {
     private const int W4 = 3840, H4 = 2160;
     private static readonly string Temp = Path.Combine(Path.GetTempPath(), "scc-bench-" + Environment.ProcessId);
@@ -40,6 +40,16 @@ internal static class Program
         if (args is ["--compare", var before, var after]) { Compare(before, after); return 0; }
         try
         {
+            if (args is ["--boundary", var testRoot, var boundary]) { Boundary(testRoot, boundary); return 0; }
+            if (Arg("--repeat-class") is { } csv) { RepeatClass(csv); return 0; }
+            if (Arg("--sample") is { } root) { ComposeSample(root); return 0; }
+            if (args.Contains("--layout"))
+            {
+                try { LayoutChecks.Run(Temp); return 0; }
+                catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            }
+            if (args.Contains("--first")) { First(); return 0; }
+            if (Arg("--lecture") is { } count) { Lecture(int.Parse(count)); return 0; }
             if (Arg("--keep-saving") is { } folder) { KeepSaving(folder); return 0; }
             if (Arg("--memory") is { } kind) { Console.WriteLine(MemoryCase(kind)); return 0; }
             _repeat = int.Parse(Arg("--repeat") ?? "9"); _only = Arg("--only") ?? "";
@@ -72,6 +82,8 @@ internal static class Program
 
     private static void Add(string name, string label, string unit, List<double> values)
     {
+        if (Environment.GetEnvironmentVariable("SCC_BENCH_RAW") is { Length: > 0 } raw)
+            File.AppendAllText(raw, JsonSerializer.Serialize(new { name, unit, values }) + Environment.NewLine);
         values.Sort();
         int n = values.Count;
         var m = new Metric(name, label, unit, (values[(n - 1) / 2] + values[n / 2]) / 2, values[0], values[^1], n);
@@ -92,7 +104,7 @@ internal static class Program
             int size = from.PixelWidth * from.PixelHeight * 4;
             var mem = Buffers.Get(from, size);
             ScreenCapturer.LooksBlack(new ReadOnlySpan<byte>((void*)mem, size), from.PixelWidth, from.PixelHeight);
-            recall.CreateScene(Cap(PixelTools.FromMemory(mem, from.PixelWidth, from.PixelHeight)));
+            recall.CreateScene(Cap(PixelTools.FromGdi(mem, from.PixelWidth, from.PixelHeight)));
         }
         Measure("freeze.new", "멈추기 준비, 4K 한 대", () => new RecallStore(), s => Prepare(Four(), (RecallStore)s!));
         Measure("freeze.wide", "멈추기 준비, 4K 두 대를 한 번에", () => new RecallStore(), s => Prepare(wide ??= Screens.Make(W4 * 2, H4, 2), (RecallStore)s!));

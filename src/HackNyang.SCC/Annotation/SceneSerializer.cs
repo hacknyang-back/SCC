@@ -136,8 +136,9 @@ public static class SceneSerializer
     {
         Directory.CreateDirectory(folder);
         var png = Path.Combine(folder, "original.png");
-        if (!File.Exists(png)) SavePng(s.Image, png);
-        s.Pixels.AttachFile(png);
+        bool created = !File.Exists(png);
+        if (created) SavePng(s.Image, png);
+        s.Pixels.AttachFile(png, created);
         SettingsStore.WriteAtomic(Path.Combine(folder, "scene.json"), Serialize(s));
         s.ProjectFolder = folder;
         s.Dirty = false;
@@ -147,6 +148,11 @@ public static class SceneSerializer
     {
         var doc = Deserialize(File.ReadAllText(Path.Combine(folder, "scene.json"), Encoding.UTF8));
         // 픽셀은 볼 때 읽는다. 장면이 많은 강의도 원본을 한꺼번에 메모리에 올리지 않는다.
-        return FromDocument(doc, SceneImage.FromFile(Path.Combine(folder, "original.png")), 0, folder);
+        var pixels = SceneImage.FromFile(Path.Combine(folder, "original.png"));
+        // 보호 좌표를 적용할 수 없는 장면만 건너뛴다. 보호 없는 구판의 크기 교체는 계속 지원한다.
+        if ((doc.Crop != null || doc.Objects.Any(o => o.IsMask)) &&
+            ((doc.Width > 0 && pixels.Width != doc.Width) || (doc.Height > 0 && pixels.Height != doc.Height)))
+            throw new InvalidDataException("원본의 크기와 장면이 일치하지 않습니다.");
+        return FromDocument(doc, pixels, 0, folder);
     }
 }

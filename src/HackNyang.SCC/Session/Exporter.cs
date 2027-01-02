@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -39,20 +40,42 @@ public static class Exporter
         public string Final { get; set; } = "";
     }
 
-    public static ExportResult ExportStudent(string projectName, IList<Scene> scenes, string targetFolder, bool markdown, bool html, Action<int, int>? progress = null)
+    public static ExportResult ExportStudent(string projectName, IList<Scene> scenes, string targetFolder, bool markdown, bool html, Action<int, int>? progress = null,
+        bool stepsEnabled = true, CancellationToken cancel = default, Action<Action>? publish = null)
     {
         if (!markdown && !html) throw new ArgumentException("Markdown 또는 HTML 중 하나를 고르세요.");
-        // 항상 새 폴더(기존 폴더 재사용 금지 — 다른 파일이 섞이지 않게).
-        var folder = FileNaming.Unique(targetFolder);
-        try { return Write(projectName, scenes, folder, markdown, html, progress); }
+        if (!scenes.Any(s => !s.Excluded)) throw new InvalidOperationException("내보낼 장면이 없습니다.");
+        // 교재가 완성된 뒤 이름을 얻는다. 그사이 다른 내보내기가 만든 폴더에는 쓰지도 지우지도 않는다.
+        var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetFolder));
+        var parent = Path.GetDirectoryName(target) ?? throw new ArgumentException("교재 폴더 이름이 필요합니다.");
+        var staging = Path.Combine(parent, $".scc-{Guid.NewGuid():N}.tmp");
+        Directory.CreateDirectory(staging);
+        try
+        {
+            var result = Write(projectName, scenes, staging, markdown, html, progress, stepsEnabled, cancel);
+            for (int attempt = 0; ; attempt++)
+            {
+                var folder = FileNaming.Unique(target);
+                void Commit()
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    Directory.Move(staging, folder);
+                }
+                try { if (publish == null) Commit(); else publish(Commit); }
+                catch (IOException) when (attempt < 8 && (Directory.Exists(folder) || File.Exists(folder))) { continue; }
+                Log.Info($"학생용 출력 {folder} 장면 {result.Scenes} 이미지 {result.Images}");
+                return result with { Folder = folder };
+            }
+        }
         catch
         {
-            try { Directory.Delete(folder, true); } catch { } // 반쯤 만든 교재를 완성본으로 알고 나눠 주지 않게(방금 새로 만든 폴더다)
+            try { Directory.Delete(staging, true); }
+            catch (Exception ex) { throw new IOException($"임시 교재 삭제 실패 · 공유하지 마세요 · {staging}", ex); }
             throw;
         }
     }
 
-    private static ExportResult Write(string projectName, IList<Scene> scenes, string folder, bool markdown, bool html, Action<int, int>? progress)
+    private static ExportResult Write(string projectName, IList<Scene> scenes, string folder, bool markdown, bool html, Action<int, int>? progress, bool stepsEnabled, CancellationToken cancel)
     {
         var images = Path.Combine(folder, "images");
         Directory.CreateDirectory(images);
@@ -63,6 +86,7 @@ public static class Exporter
 
         foreach (var scene in included)
         {
+            cancel.ThrowIfCancellationRequested();
             n++;
             progress?.Invoke(n, included.Count);
             var ss = new StudentScene
@@ -73,7 +97,8 @@ public static class Exporter
             };
             var state = scene.State;
             var finalName = $"{n:000}.png";
-            SceneSerializer.SavePng(Renderer.Flatten(scene.Image, state), Path.Combine(images, finalName));
+            var image = scene.Image;
+            SceneSerializer.SavePng(Renderer.Flatten(image, state), Path.Combine(images, finalName));
             files.Add("images/" + finalName); imageCount++;
             ss.Final = "images/" + finalName;
 
@@ -81,14 +106,16 @@ public static class Exporter
             {
                 int visible = state.Objects.Count(o => !o.IsMask && !o.IsShade);
                 // 프레임 0 = 가린 배경(판서 없음) … 마지막 = 완성본. 프레임 수 상한.
-                var steps = FrameSteps(visible, MaxFramesPerScene);
+                var steps = FrameSteps(stepsEnabled ? visible : 0, MaxFramesPerScene);
                 if (steps.Count > 1)
                 {
+                    var background = Renderer.Flatten(image, scene.DisplayState(true));
                     for (int i = 0; i < steps.Count - 1; i++)
                     {
                         var name = $"{n:000}_{i + 1:00}.png";
-                        var frameState = new SceneState { Objects = FramesObjects(state, steps[i]), Crop = state.Crop };
-                        SceneSerializer.SavePng(Renderer.Flatten(scene.Image, frameState), Path.Combine(images, name));
+                        cancel.ThrowIfCancellationRequested();
+                        var frame = i == 0 ? background : Renderer.ReviewFrame(background, image, state, steps[i]);
+                        SceneSerializer.SavePng(frame, Path.Combine(images, name));
                         files.Add("images/" + name); imageCount++;
                         ss.Frames.Add("images/" + name);
                     }
@@ -108,14 +135,13 @@ public static class Exporter
             File.WriteAllText(Path.Combine(folder, "index.html"), BuildHtml(projectName, student), new UTF8Encoding(false));
             files.Add("index.html");
         }
-        Log.Info($"학생용 출력 {folder} 장면 {student.Count} 이미지 {imageCount}");
         return new ExportResult(folder, student.Count, imageCount, files);
     }
 
     /// <summary>내보내는 동안 판서를 이어 가도 섞이지 않는 사본. 강사 메모는 옮기지 않는다.</summary>
     public static Scene Snapshot(Scene s) => new()
     {
-        Pixels = s.Pixels, State = s.State.Clone(), Title = s.Title, Description = s.Description, Command = s.Command, Excluded = s.Excluded,
+        Id = s.Id, CapturedAt = s.CapturedAt, Source = s.Source, Pixels = s.Pixels, State = s.State.Clone(), Title = s.Title, Description = s.Description, Command = s.Command, Excluded = s.Excluded,
     };
 
     /// <summary>보이는 판서 개수 visible 을 최대 max 단계로 나눈 누적 개수 목록(0 포함, 마지막=visible).</summary>
@@ -128,18 +154,13 @@ public static class Exporter
         return list.Distinct().ToList();
     }
 
-    /// <summary>마스크·그림자는 항상 포함하고, 일반 판서는 앞에서부터 k개만.</summary>
-    private static List<Annot> FramesObjects(SceneState state, int k)
+    internal static int FrameCount(Scene scene, bool steps) =>
+        steps ? FrameSteps(scene.State.Objects.Count(o => !o.IsMask && !o.IsShade), MaxFramesPerScene).Count : 1;
+
+    internal static void ValidateImage(string name)
     {
-        var result = new List<Annot>();
-        int seen = 0;
-        foreach (var o in state.Objects)
-        {
-            if (o.IsMask) { result.Add(o); continue; }
-            if (o.IsShade) continue; // 시선 유도는 완성본에서만
-            if (seen++ < k) result.Add(o);
-        }
-        return result;
+        if (!Regex.IsMatch(name, @"\A(?:images/)?[a-zA-Z0-9_-]+\.png\z", RegexOptions.CultureInvariant))
+            throw new InvalidDataException("교재 내부의 PNG만 연결할 수 있습니다.");
     }
 
     public static string BuildMarkdown(string projectName, IList<StudentScene> scenes)
@@ -159,7 +180,8 @@ public static class Exporter
                 var fence = s.Command.Contains("```") ? new string('~', Math.Max(4, tildes + 1)) : "```";
                 sb.AppendLine(fence).AppendLine(s.Command).AppendLine(fence).AppendLine();
             }
-            sb.Append("![").Append(MarkdownText(OneLine(s.Title)).Replace("[", "\\[").Replace("]", "\\]")).Append("](").Append(s.Final).AppendLine(")").AppendLine();
+            ValidateImage(s.Final);
+            sb.Append("![").Append(MarkdownText(OneLine(s.Title))).Append("](").Append(s.Final).AppendLine(")").AppendLine();
         }
         return sb.ToString();
     }
@@ -169,13 +191,18 @@ public static class Exporter
     /// 굵게(**)나 `코드`, 코드 울타리처럼 일부러 쓴 표시는 그대로 둔다.
     /// 백틱이나 물결이 길게 이어져도 한 번만 훑는다: 이어진 표시는 통째로 하나로 보고((?&gt;…)), 닫히지 않은 울타리는 글 끝까지를 코드로 본다.
     /// </summary>
-    private static string MarkdownText(string s) => Regex.Replace(s, @"(?<=^ {0,3})(?<fence>(?>`{3,})(?![^\n]*`)|(?>~{3,}))(?=[^\n]*\n)[\s\S]*?(?:\n {0,3}\k<fence>|\z)|(?<!`)(?<tick>(?>`+))(?>(?:(?!\n\s*\n)[^`])+)\k<tick>|[\\<]|&(?=#?\w+;)|(?<=^ {0,3})(?:#(?=#{0,5}(\s|$))|(?:-+|=+)(?=[ \t]*\r?$))",
+    private static string MarkdownText(string s) => Regex.Replace(s, @"(?<=^ {0,3})(?<fence>(?>`{3,})(?![^\n]*`)|(?>~{3,}))(?=[^\n]*\n)[\s\S]*?(?:\n {0,3}\k<fence>|\z)|(?<!`)(?<tick>(?>`+))(?>(?:(?!\n\s*\n)[^`])+)\k<tick>|[\\<\[\]]|:(?=//)|(?<=\bwww)\.|&(?=#?\w+;)|(?<=^ {0,3})(?:#(?=#{0,5}(\s|$))|(?:-+|=+)(?=[ \t]*\r?$))",
         m => m.Value[0] is '`' or '~' ? m.Value : "\\" + m.Value, RegexOptions.Multiline);
 
     private static string OneLine(string s) => s.Replace("\r", " ").Replace("\n", " ").Trim();
 
     public static string BuildHtml(string projectName, IList<StudentScene> scenes)
     {
+        foreach (var scene in scenes)
+        {
+            if (scene.Final.Length > 0) ValidateImage(scene.Final);
+            foreach (var name in scene.Frames) ValidateImage(name);
+        }
         var template = LoadTemplate();
         // 데이터는 JSON 으로만 넣고 스크립트는 textContent 로 표시한다(입력 텍스트가 코드로 실행되지 않음).
         var json = JsonSerializer.Serialize(scenes, new JsonSerializerOptions
@@ -183,10 +210,13 @@ public static class Exporter
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             Encoder = JavaScriptEncoder.Default, // <, >, &, ' 를 \uXXXX 로 — </script> 탈출 불가
         });
-        return template
-            .Replace("{{TITLE}}", WebUtility.HtmlEncode(OneLine(projectName)))
-            .Replace("{{DATA}}", json)
-            .Replace("{{GENERATOR}}", WebUtility.HtmlEncode("HackNyang SCC " + AppInfo.Version));
+        // 사용자 입력에 들어 있는 {{DATA}} 같은 글은 다시 치환하지 않는다.
+        return Regex.Replace(template, @"\{\{(TITLE|DATA|GENERATOR)\}\}", m => m.Groups[1].Value switch
+        {
+            "TITLE" => WebUtility.HtmlEncode(OneLine(projectName)),
+            "DATA" => json,
+            _ => WebUtility.HtmlEncode("HackNyang SCC " + AppInfo.Version)
+        });
     }
 
     private static string LoadTemplate()

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace HackNyang.SCC.Core;
@@ -50,6 +51,7 @@ public sealed class AppSettings
         Toolbar.IconDip = Clamp(Toolbar.IconDip, 14, 48);
         Toolbar.HitTargetDip = Clamp(Toolbar.HitTargetDip, Toolbar.IconDip + 4, 72);
         Toolbar.Opacity = Clamp(Toolbar.Opacity, 0.35, 1.0);
+        Toolbar.Items = ToolbarLayout.Normalize(Toolbar.Items);
         Toolbar.Layout = Toolbar.Layout is "vertical" ? "vertical" : "horizontal";
         Toolbar.Palette = CleanColors(Toolbar.Palette, d.Toolbar.Palette, 12);
         Toolbar.RecentColors = CleanColors(Toolbar.RecentColors, new List<string>(), 6);
@@ -89,7 +91,12 @@ public sealed class AppSettings
         Hotkeys.Global ??= new GlobalHotkeys();
         Hotkeys.Annotation ??= new Dictionary<string, string?>();
         foreach (var kv in HotkeyActions.DefaultAnnotation)
-            if (!Hotkeys.Annotation.ContainsKey(kv.Key)) Hotkeys.Annotation[kv.Key] = kv.Value;
+            if (!Hotkeys.Annotation.ContainsKey(kv.Key))
+            {
+                bool taken = HotkeyActions.Lesson.Contains(kv.Key) && HotkeyGesture.TryParse(kv.Value, out var key)
+                    && Hotkeys.Annotation.Values.Any(v => HotkeyGesture.TryParse(v, out var other) && key == other);
+                Hotkeys.Annotation[kv.Key] = taken ? null : kv.Value;
+            }
         foreach (var key in Hotkeys.Annotation.Keys.ToList())
             if (!HotkeyActions.DefaultAnnotation.ContainsKey(key)) Hotkeys.Annotation.Remove(key);
         foreach (var key in Hotkeys.Annotation.Keys.ToList())
@@ -104,6 +111,7 @@ public sealed class AppSettings
         Recall.CacheMiB = Math.Clamp(Recall.CacheMiB, 32, 4096);
         Save.Pattern = string.IsNullOrWhiteSpace(Save.Pattern) ? d.Save.Pattern : Save.Pattern;
         Save.Format = "png";
+        Session.ThumbnailWidth = Session.ThumbnailWidth is 72 or 104 or 152 ? Session.ThumbnailWidth : 104;
         return this;
     }
 
@@ -137,6 +145,8 @@ public sealed class GeneralSettings
 
 public sealed class ToolbarSettings
 {
+    [JsonConverter(typeof(ToolbarItemsConverter))]
+    public List<ToolbarItem> Items { get; set; } = ToolbarLayout.Defaults();
     public double IconDip { get; set; } = 24;
     public double HitTargetDip { get; set; } = 38;
     public double Opacity { get; set; } = 1.0;
@@ -275,6 +285,21 @@ public sealed class SaveSettings
 
 public sealed class SessionSettings
 {
+    private sealed class WidthConverter : JsonConverter<int>
+    {
+        public override int Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int width)) return width;
+            if (reader.TokenType == JsonTokenType.String && int.TryParse(reader.GetString(), out width)) return width;
+            reader.Skip();
+            return 104;
+        }
+
+        public override void Write(Utf8JsonWriter writer, int value, JsonSerializerOptions options) => writer.WriteNumberValue(value);
+    }
+
+    [JsonConverter(typeof(WidthConverter))]
+    public int ThumbnailWidth { get; set; } = 104;
     public bool RecordOnFirstStroke { get; set; } = true;
     public bool StartOnLaunch { get; set; }
     /// <summary>null 이면 문서\HackNyang SCC\Projects</summary>
@@ -284,6 +309,7 @@ public sealed class SessionSettings
 /// <summary>판서 화면 내부 동작 목록과 기본 키.</summary>
 public static class HotkeyActions
 {
+    internal static readonly string[] Lesson = ["lesson", "peek", "hideInk", "baseline", "compareNow", "board", "paper", "collect", "duplicate", "unprotect"];
     public static readonly IReadOnlyDictionary<string, string?> DefaultAnnotation = new Dictionary<string, string?>
     {
         ["exit"] = "Escape",
@@ -324,6 +350,16 @@ public static class HotkeyActions
         ["color4"] = "4",
         ["color5"] = "5",
         ["color6"] = "6",
+        ["lesson"] = "F1",
+        ["peek"] = "F3",
+        ["hideInk"] = "Shift+F3",
+        ["baseline"] = "Ctrl+F4",
+        ["compareNow"] = "F4",
+        ["board"] = "F6",
+        ["paper"] = "Shift+F6",
+        ["collect"] = "Ctrl+Enter",
+        ["duplicate"] = "Ctrl+Shift+Enter",
+        ["unprotect"] = null,
     };
 
     public static readonly IReadOnlyDictionary<string, string> Labels = new Dictionary<string, string>
@@ -355,7 +391,17 @@ public static class HotkeyActions
         ["sizeDown"] = "지우개·펜 크기 줄이기",
         ["sizeUp"] = "지우개·펜 크기 키우기",
         ["delete"] = "선택 객체 삭제",
-        ["clearAll"] = "판서 전체 지우기",
+        ["clearAll"] = "설명만 지우기",
+        ["lesson"] = "수업 도구",
+        ["peek"] = "누르는 동안 설명 숨기기",
+        ["hideInk"] = "설명 숨기기 / 다시 표시",
+        ["baseline"] = "비교 기준 지정 / 해제",
+        ["compareNow"] = "기준과 지금 비교",
+        ["board"] = "어두운 칠판 / 복귀",
+        ["paper"] = "밝은 칠판 / 복귀",
+        ["collect"] = "강의에 담기",
+        ["duplicate"] = "별도 장면으로 담기",
+        ["unprotect"] = "가리기와 자르기 해제…",
         ["zoomReset"] = "원래 배율",
         ["numberReset"] = "번호 초기화",
         ["keep"] = "이 장면 보관",

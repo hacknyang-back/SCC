@@ -185,6 +185,14 @@ internal static class Input
     public const byte Ctrl = 0x11, Shift = 0x10, Alt = 0x12, Esc = 0x1B, Enter = 0x0D, DownKey = 0x28;
 
     /// <summary>앞의 키들을 누른 채 마지막 키를 친다.</summary>
+    public static void ShiftDownClick()
+    {
+        keybd_event(0x10, 0, 0, IntPtr.Zero);
+        try { Down(); } finally { keybd_event(0x10, 0, 2, IntPtr.Zero); }
+    }
+    public static void Hold(byte key) => keybd_event(key, 0, 0, IntPtr.Zero);
+    public static void Release(byte key) => keybd_event(key, 0, 2, IntPtr.Zero);
+
     public static void Keys(params byte[] vk)
     {
         foreach (var k in vk) { keybd_event(k, 0, 0, IntPtr.Zero); Thread.Sleep(20); }

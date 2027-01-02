@@ -103,9 +103,11 @@ public sealed class Scene
     public string? ProjectFolder { get; set; }
     private bool _dirty;
     /// <summary>저장할 변경이 있다.</summary>
-    public bool Dirty { get => _dirty; set { _dirty = value; if (value) Revision++; } }
+    public bool Dirty { get => _dirty; set { _dirty = value; if (value) { Revision++; DrawingRevision++; } } }
     /// <summary>바뀔 때마다 커진다. 같은 내용을 다시 그리거나 저장하지 않는 데 쓴다.</summary>
     public int Revision { get; private set; }
+    internal int DrawingRevision { get; private set; }
+    internal void MetadataChanged() { _dirty = true; Revision++; }
     /// <summary>자동 저장한 파일(다시 떠날 때 같은 파일을 갱신한다).</summary>
     public string? AutoSavedPath { get; set; }
     public int AutoSavedRevision { get; set; } = -1;
@@ -148,6 +150,27 @@ public sealed class Scene
         return true;
     }
 
+    // 정지 판서의 일반 지우기·실행 취소는 현재 확정한 보호 범위를 넘지 않는다.
+    internal void ClearInk(int start)
+    {
+        Apply(s => { s.Objects.RemoveAll(o => !o.IsMask); s.NumberStart = start; s.NumberAfterId = 0; });
+    }
+
+    internal bool StepInk(bool redo)
+    {
+        var before = State;
+        if (!(redo ? Redo() : Undo())) return false;
+        State.Objects.RemoveAll(o => o.IsMask);
+        State.Objects.AddRange(before.Objects.Where(o => o.IsMask));
+        State.Crop = before.Crop;
+        return true;
+    }
+
+    internal SceneState DisplayState(bool hideInk) => hideInk
+        ? new SceneState { Objects = State.Objects.Where(o => o.IsMask).ToList(), Crop = State.Crop }
+        : State;
+
+    internal bool Protected => HasMasks || State.Crop != null;
     public bool HasMasks => State.Objects.Any(o => o.IsMask);
 
     public static ulong HashPixels(BitmapSource bmp)
@@ -162,7 +185,7 @@ public sealed class Scene
         for (int y = 0; y < h; y += step)
         {
             bmp.CopyPixels(new Int32Rect(0, y, w, 1), row, stride, 0);
-            for (int i = 0; i < row.Length; i += 16) Mix(BitConverter.ToUInt32(row, i));
+            for (int i = 0; i < row.Length; i += 16) Mix(BitConverter.ToUInt32(row, i) | 0xFF000000u);
         }
         return hash;
     }
@@ -176,7 +199,10 @@ public sealed class Scene
         {
             a.CopyPixels(new Int32Rect(0, y, a.PixelWidth, 1), ra, stride, 0);
             b.CopyPixels(new Int32Rect(0, y, b.PixelWidth, 1), rb, stride, 0);
-            if (!ra.AsSpan().SequenceEqual(rb)) return false;
+            if (ra.AsSpan().SequenceEqual(rb)) continue;
+            if (a.Format != System.Windows.Media.PixelFormats.Bgr32 && b.Format != System.Windows.Media.PixelFormats.Bgr32) return false;
+            for (int i = 0; i < stride; i += 4)
+                if (((BitConverter.ToUInt32(ra, i) ^ BitConverter.ToUInt32(rb, i)) & 0xFFFFFF) != 0) return false;
         }
         return true;
     }

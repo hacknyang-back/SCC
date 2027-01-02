@@ -38,29 +38,13 @@ function Wait-For([string]$what, [scriptblock]$cond, [int]$seconds = 30) {
 
 $Zip = (Resolve-Path $Zip).Path
 $name = Split-Path $Zip -Leaf
-if ($name -notmatch '^HackNyang\.SCC-(.+)-win-x64\.zip$') { throw "ZIP 이름이 다릅니다: $name" }
-$version = $Matches[1]
 $work = Join-Path ([IO.Path]::GetTempPath()) ('scc-smoke-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+& (Join-Path $PSScriptRoot 'verify-package.ps1') -Zip $Zip -Sums $Sums -Work $work
+$exe = Join-Path $work 'HackNyang.SCC.exe'
 $env:SCC_PROFILE = 'Smoke'
 $data = Join-Path $env:LOCALAPPDATA 'HackNyang\SCC-Smoke'
 $log = Join-Path $data 'logs\scc.log'
 if (Test-Path $data) { Remove-Item -Recurse -Force $data }
-
-Expand-Archive $Zip $work
-$exe = Join-Path $work 'HackNyang.SCC.exe'
-foreach ($f in 'HackNyang.SCC.exe', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY.txt') { if (-not (Test-Path (Join-Path $work $f))) { throw "ZIP 에 $f 가 없습니다." } }
-if ($Sums) {
-    foreach ($line in Get-Content $Sums) {
-        if (-not $line.Trim()) { continue }
-        $hash, $file = $line -split '  ', 2
-        $path = if ($file -eq $name) { $Zip } else { Join-Path $work $file }
-        if ((Get-FileHash $path -Algorithm SHA256).Hash -ne $hash) { throw "SHA-256 이 다릅니다: $file" }
-        Write-Host "  OK  SHA-256 $file"
-    }
-}
-$pv = (Get-Item $exe).VersionInfo.ProductVersion
-if ($pv -ne $version) { throw "EXE 제품 버전 $pv 이 ZIP 이름의 $version 과 다릅니다." }
-Write-Host "  OK  제품 버전 $pv"
 
 if ($Planted) {
     $marker = Join-Path $work 'planted.txt'

@@ -53,7 +53,7 @@ public static class ScreenCapturer
             bool black;
             unsafe { black = LooksBlack(new ReadOnlySpan<byte>((void*)bits, checked(rect.Width * rect.Height * 4)), rect.Width, rect.Height); }
             // GDI 32bpp 는 알파가 0 이다. 캡처 버퍼에서 바로 불투명 비트맵을 만들어 33MB 중간 사본을 없앤다.
-            var bmp = Annotation.PixelTools.FromMemory(bits, rect.Width, rect.Height);
+            var bmp = Annotation.PixelTools.FromGdi(bits, rect.Width, rect.Height);
             Core.Log.Info($"캡처 {source} {rect.Width}x{rect.Height} @({rect.X},{rect.Y}) {sw.ElapsedMilliseconds}ms");
             return new CaptureResult { Image = bmp, ScreenRect = rect, CapturedAt = DateTime.Now, LooksBlack = black, Source = source };
         }

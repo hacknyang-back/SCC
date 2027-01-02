@@ -1,0 +1,578 @@
+{
+  "date": "2027-01-01",
+  "where": "GitHub windows-latest",
+  "cpus": 4,
+  "rounds": 7,
+  "targets": [
+    {
+      "label": "c2a91b8",
+      "metrics": {
+        "handles": {
+          "p95": 438,
+          "median": 438.0,
+          "min": 438.0,
+          "max": 438.0
+        },
+        "threads": {
+          "p95": 13,
+          "median": 13.0,
+          "min": 13.0,
+          "max": 13.0
+        },
+        "gdi": {
+          "p95": 13,
+          "median": 13.0,
+          "min": 13.0,
+          "max": 13.0
+        },
+        "user": {
+          "p95": 12,
+          "median": 12.0,
+          "min": 12.0,
+          "max": 12.0
+        },
+        "writes": {
+          "p95": 0,
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "start": {
+          "p95": 299.8666,
+          "median": 297.16,
+          "min": 294.28,
+          "max": 299.87
+        },
+        "idleCpu": {
+          "p95": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "idlePrivate": {
+          "p95": 19.96484375,
+          "median": 19.7,
+          "min": 19.54,
+          "max": 19.96
+        },
+        "idleWorking": {
+          "p95": 7.8984375,
+          "median": 7.82,
+          "min": 7.78,
+          "max": 7.9
+        },
+        "firstFreeze": {
+          "p95": 318.0,
+          "median": 307.0,
+          "min": 294.0,
+          "max": 318.0
+        },
+        "freeze": {
+          "p95": 84.0,
+          "median": 78.0,
+          "min": 70.0,
+          "max": 84.0
+        },
+        "afterPrivate": {
+          "p95": 95.92578125,
+          "median": 95.29,
+          "min": 93.87,
+          "max": 95.93
+        },
+        "size": {
+          "p95": 131.48648929595947,
+          "median": 131.49,
+          "min": 131.49,
+          "max": 131.49
+        }
+      },
+      "raw": [
+        {
+          "start": 294.2779,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.84765625,
+          "idleWorking": 7.8671875,
+          "firstFreeze": 314.0,
+          "freeze": 78.0,
+          "afterPrivate": 95.92578125,
+          "size": 131.48648929595947
+        },
+        {
+          "start": 298.5811,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.6015625,
+          "idleWorking": 7.8046875,
+          "firstFreeze": 303.0,
+          "freeze": 70.0,
+          "afterPrivate": 95.3515625,
+          "size": 131.48648929595947
+        },
+        {
+          "start": 296.5716,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.78515625,
+          "idleWorking": 7.82421875,
+          "firstFreeze": 296.0,
+          "freeze": 84.0,
+          "afterPrivate": 93.8671875,
+          "size": 131.48648929595947
+        },
+        {
+          "start": 297.1589,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.96484375,
+          "idleWorking": 7.8984375,
+          "firstFreeze": 294.0,
+          "freeze": 79.0,
+          "afterPrivate": 94.5859375,
+          "size": 131.48648929595947
+        },
+        {
+          "start": 294.7567,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.54296875,
+          "idleWorking": 7.78515625,
+          "firstFreeze": 309.0,
+          "freeze": 73.0,
+          "afterPrivate": 94.05078125,
+          "size": 131.48648929595947
+        },
+        {
+          "start": 299.8666,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.640625,
+          "idleWorking": 7.86328125,
+          "firstFreeze": 307.0,
+          "freeze": 78.0,
+          "afterPrivate": 95.61328125,
+          "size": 131.48648929595947
+        },
+        {
+          "start": 299.1111,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.6953125,
+          "idleWorking": 7.77734375,
+          "firstFreeze": 318.0,
+          "freeze": 71.0,
+          "afterPrivate": 95.2890625,
+          "size": 131.48648929595947
+        }
+      ]
+    },
+    {
+      "label": "c812dc8",
+      "metrics": {
+        "handles": {
+          "p95": 438,
+          "median": 438.0,
+          "min": 438.0,
+          "max": 438.0
+        },
+        "threads": {
+          "p95": 13,
+          "median": 13.0,
+          "min": 13.0,
+          "max": 13.0
+        },
+        "gdi": {
+          "p95": 13,
+          "median": 13.0,
+          "min": 13.0,
+          "max": 13.0
+        },
+        "user": {
+          "p95": 12,
+          "median": 12.0,
+          "min": 12.0,
+          "max": 12.0
+        },
+        "writes": {
+          "p95": 0,
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "start": {
+          "p95": 305.6164,
+          "median": 304.4,
+          "min": 299.91,
+          "max": 305.62
+        },
+        "idleCpu": {
+          "p95": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "idlePrivate": {
+          "p95": 19.91796875,
+          "median": 19.66,
+          "min": 19.5,
+          "max": 19.92
+        },
+        "idleWorking": {
+          "p95": 7.98828125,
+          "median": 7.88,
+          "min": 4.81,
+          "max": 7.99
+        },
+        "firstFreeze": {
+          "p95": 327.0,
+          "median": 313.0,
+          "min": 292.0,
+          "max": 327.0
+        },
+        "freeze": {
+          "p95": 84.0,
+          "median": 77.0,
+          "min": 64.0,
+          "max": 84.0
+        },
+        "afterPrivate": {
+          "p95": 96.94140625,
+          "median": 94.81,
+          "min": 93.76,
+          "max": 96.94
+        },
+        "size": {
+          "p95": 131.64273929595947,
+          "median": 131.64,
+          "min": 131.64,
+          "max": 131.64
+        }
+      },
+      "raw": [
+        {
+          "start": 304.396,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.6640625,
+          "idleWorking": 4.8125,
+          "firstFreeze": 320.0,
+          "freeze": 78.0,
+          "afterPrivate": 94.6484375,
+          "size": 131.64273929595947
+        },
+        {
+          "start": 300.1479,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.72265625,
+          "idleWorking": 7.94921875,
+          "firstFreeze": 292.0,
+          "freeze": 84.0,
+          "afterPrivate": 95.96484375,
+          "size": 131.64273929595947
+        },
+        {
+          "start": 302.4224,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.6640625,
+          "idleWorking": 7.8828125,
+          "firstFreeze": 327.0,
+          "freeze": 64.0,
+          "afterPrivate": 94.359375,
+          "size": 131.64273929595947
+        },
+        {
+          "start": 305.6164,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.49609375,
+          "idleWorking": 7.98828125,
+          "firstFreeze": 325.0,
+          "freeze": 77.0,
+          "afterPrivate": 95.33984375,
+          "size": 131.64273929595947
+        },
+        {
+          "start": 305.3881,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.91796875,
+          "idleWorking": 7.875,
+          "firstFreeze": 312.0,
+          "freeze": 66.0,
+          "afterPrivate": 93.7578125,
+          "size": 131.64273929595947
+        },
+        {
+          "start": 299.9061,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.58984375,
+          "idleWorking": 7.84765625,
+          "firstFreeze": 303.0,
+          "freeze": 78.0,
+          "afterPrivate": 96.94140625,
+          "size": 131.64273929595947
+        },
+        {
+          "start": 304.9932,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.65234375,
+          "idleWorking": 7.80078125,
+          "firstFreeze": 313.0,
+          "freeze": 67.0,
+          "afterPrivate": 94.80859375,
+          "size": 131.64273929595947
+        }
+      ]
+    },
+    {
+      "label": "candidate",
+      "metrics": {
+        "handles": {
+          "p95": 438,
+          "median": 438.0,
+          "min": 438.0,
+          "max": 438.0
+        },
+        "threads": {
+          "p95": 13,
+          "median": 13.0,
+          "min": 13.0,
+          "max": 13.0
+        },
+        "gdi": {
+          "p95": 13,
+          "median": 13.0,
+          "min": 13.0,
+          "max": 13.0
+        },
+        "user": {
+          "p95": 12,
+          "median": 12.0,
+          "min": 12.0,
+          "max": 12.0
+        },
+        "writes": {
+          "p95": 0,
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "start": {
+          "p95": 313.3879,
+          "median": 305.6,
+          "min": 301.15,
+          "max": 313.39
+        },
+        "idleCpu": {
+          "p95": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "idlePrivate": {
+          "p95": 20.03125,
+          "median": 19.99,
+          "min": 19.62,
+          "max": 20.03
+        },
+        "idleWorking": {
+          "p95": 7.95703125,
+          "median": 7.89,
+          "min": 4.82,
+          "max": 7.96
+        },
+        "firstFreeze": {
+          "p95": 324.0,
+          "median": 305.0,
+          "min": 292.0,
+          "max": 324.0
+        },
+        "freeze": {
+          "p95": 78.0,
+          "median": 70.0,
+          "min": 66.0,
+          "max": 78.0
+        },
+        "afterPrivate": {
+          "p95": 96.4921875,
+          "median": 94.42,
+          "min": 93.62,
+          "max": 96.49
+        },
+        "size": {
+          "p95": 131.88102054595947,
+          "median": 131.88,
+          "min": 131.88,
+          "max": 131.88
+        }
+      },
+      "raw": [
+        {
+          "start": 313.3879,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.9921875,
+          "idleWorking": 7.84375,
+          "firstFreeze": 305.0,
+          "freeze": 78.0,
+          "afterPrivate": 95.30859375,
+          "size": 131.88102054595947
+        },
+        {
+          "start": 305.8203,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 20.03125,
+          "idleWorking": 7.95703125,
+          "firstFreeze": 310.0,
+          "freeze": 66.0,
+          "afterPrivate": 94.23046875,
+          "size": 131.88102054595947
+        },
+        {
+          "start": 301.1534,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.625,
+          "idleWorking": 7.89453125,
+          "firstFreeze": 297.0,
+          "freeze": 70.0,
+          "afterPrivate": 96.14453125,
+          "size": 131.88102054595947
+        },
+        {
+          "start": 306.0452,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 20.0078125,
+          "idleWorking": 4.82421875,
+          "firstFreeze": 311.0,
+          "freeze": 78.0,
+          "afterPrivate": 96.4921875,
+          "size": 131.88102054595947
+        },
+        {
+          "start": 305.6011,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.6875,
+          "idleWorking": 7.91015625,
+          "firstFreeze": 292.0,
+          "freeze": 67.0,
+          "afterPrivate": 94.41796875,
+          "size": 131.88102054595947
+        },
+        {
+          "start": 305.3436,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 20.01171875,
+          "idleWorking": 7.88671875,
+          "firstFreeze": 300.0,
+          "freeze": 78.0,
+          "afterPrivate": 93.62109375,
+          "size": 131.88102054595947
+        },
+        {
+          "start": 303.9931,
+          "idleCpu": 0.0,
+          "writes": 0,
+          "handles": 438,
+          "threads": 13,
+          "gdi": 13,
+          "user": 12,
+          "idlePrivate": 19.91015625,
+          "idleWorking": 7.86328125,
+          "firstFreeze": 324.0,
+          "freeze": 66.0,
+          "afterPrivate": 94.21875,
+          "size": 131.88102054595947
+        }
+      ]
+    }
+  ]
+}

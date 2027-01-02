@@ -1,0 +1,130 @@
+name: classroom
+on:
+  push:
+    branches: ['feature/scc-v030-classroom-final']
+permissions:
+  contents: read
+
+jobs:
+  latency:
+    if: contains(github.event.head_commit.message, '[latency]') || contains(github.event.head_commit.message, '[selection]')
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - name: 저장된 강의 열기와 첫 클릭 확인
+        if: contains(github.event.head_commit.message, '[selection]')
+        shell: pwsh
+        run: ./tests/selection.ps1
+      - name: 기본 동작과 첫 획 픽셀 확인
+        if: "!contains(github.event.head_commit.message, '[selection]')"
+        shell: pwsh
+        env:
+          SCC_SETTLE_TRIAL: ${{ contains(github.event.head_commit.message, '[settle]') }}
+        run: ./tests/latency.ps1
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: latency
+          path: latency/*.csv
+          if-no-files-found: error
+          retention-days: 14
+
+  clipboard:
+    if: contains(github.event.head_commit.message, '[clipboard]')
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - name: 그림 쓰기·형식 열거·읽기별 GDI 개체 대조
+        env:
+          SCC_CLIP_REPORT: ${{ github.workspace }}\clipboard.csv
+        run: |
+          Copy-Item tests/ClipboardCost.cs tests/HackNyang.SCC.GuiTests/
+          dotnet test tests/HackNyang.SCC.GuiTests -c Release --filter "FullyQualifiedName~ClipboardCost|FullyQualifiedName~ClipboardTests"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: clipboard
+          path: clipboard.csv
+          if-no-files-found: error
+          retention-days: 14
+
+  classroom:
+    if: contains(github.event.head_commit.message, '[classroom-120]')
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - name: 두 수업과 휴식·정리 120분
+        env:
+          SCC_CLASSROOM_MINUTES: '120'
+          SCC_CLASSROOM_REPORT: ${{ github.workspace }}\classroom.csv
+        run: dotnet test tests/HackNyang.SCC.GuiTests -c Release --filter FullyQualifiedName~ClassroomRun --logger "console;verbosity=normal"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: classroom
+          path: classroom.csv
+          if-no-files-found: error
+          retention-days: 14
+
+  crossover:
+    if: contains(github.event.head_commit.message, '[classroom-120]') || contains(github.event.head_commit.message, '[crossover]') || contains(github.event.head_commit.message, '[footprint]')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - name: 공개판·강의판·후보 교차 실행
+        env:
+          SCC_RESOURCES: ${{ contains(github.event.head_commit.message, '[footprint]') }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          $targets = @()
+          foreach ($ref in 'c2a91b860bc7480b216efed1abcce9210c260f0e','c812dc8fdd29d4938573dcf42d65532cac9cc73f','HEAD') {
+            $label = if ($ref -eq 'HEAD') { 'candidate' } else { $ref.Substring(0,7) }
+            git archive $ref --output="$label.zip"
+            if ($LASTEXITCODE) { throw 'archive' }
+            Expand-Archive -LiteralPath "$label.zip" -DestinationPath "$label"
+            try { & "./$label/build.ps1" -SkipTests }
+            finally { Set-Location -LiteralPath $env:GITHUB_WORKSPACE }
+            if ($LASTEXITCODE) { throw 'build' }
+            $path = (Get-ChildItem "./$label/artifacts/*/HackNyang.SCC.exe").FullName
+            if (!$path) { throw "missing $label executable" }
+            $targets += "$label=$path"
+          }
+          if ($env:SCC_RESOURCES -eq 'true') { ./tests/footprint.ps1 -Exe $targets }
+          else { ./tests/measure.ps1 -Exe $targets -Rounds 7 -Out real.json }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: crossover
+          path: |
+            real.json
+            footprint.csv
+          if-no-files-found: error
+          retention-days: 14

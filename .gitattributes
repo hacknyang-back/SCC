@@ -1,0 +1,7 @@
+# 빌드와 독립 재빌드가 같은 내장 HTML 및 배포 문서를 사용하도록 고정한다.
+/src/HackNyang.SCC/Session/StudentTemplate.html text eol=lf
+/README.md text eol=lf
+/CHANGELOG.md text eol=lf
+/LICENSE text eol=crlf
+/NOTICE text eol=crlf
+/THIRD-PARTY.txt text eol=crlf

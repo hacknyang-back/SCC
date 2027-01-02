@@ -96,3 +96,7 @@ jobs:
           New-Item -ItemType Directory dl | Out-Null
           foreach ($f in $zip, 'SHA256SUMS.txt') { Invoke-WebRequest "$base/$f" -OutFile "dl/$f" }
           ./tests/smoke.ps1 -Zip "dl/$zip" -Sums dl/SHA256SUMS.txt
+          # 공개된 ZIP도 구판의 합성 강의를 이어서 한 획 그리고 저장·복귀·다시 열기까지 확인한다.
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw '격리된 Windows 러너가 필요합니다.' }
+          $old = ./tests/old-release.ps1 -To old
+          ./tests/upgrade.ps1 -Old $old -Zip "dl/$zip"

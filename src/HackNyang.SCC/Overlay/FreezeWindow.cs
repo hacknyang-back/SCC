@@ -26,7 +26,7 @@ public enum FreezeMode { Annotate, Region, Window }
 /// Esc 로 닫으면 호출 전 앱으로 포커스를 돌려준다. 캡처 결과물에는 이 창의 UI 가 들어가지 않는다
 /// (출력은 Renderer.Flatten 으로 따로 그린다).
 /// </summary>
-public sealed class FreezeWindow : Window
+public sealed partial class FreezeWindow : Window
 {
     private readonly IAppHost _host;
     private readonly MonitorInfo _monitor;
@@ -150,7 +150,7 @@ public sealed class FreezeWindow : Window
         PreviewKeyUp += OnKeyUp;
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
-        Deactivated += (_, _) => { _spaceDown = false; };
+        Deactivated += (_, _) => { _spaceDown = false; RestorePeek(); };
         DpiChanged += (_, e) => { _dpi = e.NewDpi.DpiScaleX; PlaceOnMonitor(); ResetView(); };
         SizeChanged += (_, _) => { if (IsLoaded) { ResetView(); } };
     }
@@ -176,7 +176,7 @@ public sealed class FreezeWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
         var b = _monitor.Bounds;
-        NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, b.X, b.Y, b.Width, b.Height, NativeMethods.SWP_SHOWWINDOW);
+        NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, b.X, b.Y, b.Width, b.Height, NativeMethods.SWP_NOACTIVATE);
     }
 
     private void OnLoaded(object? sender, RoutedEventArgs e)
@@ -305,9 +305,8 @@ public sealed class FreezeWindow : Window
                 dc.DrawRectangle(Renderer.Brush(ColorUtil.Opaque(r.Color)), new Pen(Brushes.White, 1 / _view.Scale), r.Rect.ToRect());
                 break;
             case MosaicAnnot m:
-                Renderer.DrawMask(dc, _scene.Image, m, _scene.State.Objects);
-                foreach (var r in _scene.State.Objects.OfType<RedactAnnot>()) Renderer.DrawMask(dc, _scene.Image, r, _scene.State.Objects); // 끄는 동안에도 가린 곳은 가려 둔다
-                dc.DrawRectangle(null, new Pen(Brushes.White, 1 / _view.Scale), m.Rect.ToRect());
+                // 확정 전에는 원본을 다시 샘플링하지 않는다. 자르기 밖의 색도 보이지 않게 한다.
+                dc.DrawRectangle(Brushes.DimGray, new Pen(Brushes.White, 1 / _view.Scale), m.Rect.ToRect());
                 break;
             case SpotlightAnnot or FocusLineAnnot:
                 Renderer.DrawShades(dc, new Rect(0, 0, _scene.PixelWidth, _scene.PixelHeight), new List<Annot> { a });
@@ -490,6 +489,7 @@ public sealed class FreezeWindow : Window
     {
         var next = _tool == ToolKind.Eraser && _mouse.X > -500 && _view.Scale > 0
             ? Eraser.Targets(_scene.State.Objects, _view.ToImage(_mouse), EraserRadiusImg) : new List<Annot>();
+        next.RemoveAll(o => o.IsMask);
         if (next.SequenceEqual(_eraseTargets)) return;
         _eraseTargets = next;
         _overlay.InvalidateVisual();
@@ -523,6 +523,8 @@ public sealed class FreezeWindow : Window
 
         if (e.ChangedButton == MouseButton.Right)
         {
+            if (!_dragging && _mode == FreezeMode.Annotate && Keyboard.Modifiers == ModifierKeys.Shift)
+            { CommitText(); LessonMenu(); e.Handled = true; return; }
             if (_dragging) { CancelDrag(); e.Handled = true; return; }
             if (_mode == FreezeMode.Annotate) { CommitText(); ShowToolbar(p); }
             else Finish();
@@ -546,6 +548,8 @@ public sealed class FreezeWindow : Window
             e.Handled = true; return;
         }
 
+        if (_sceneView.HideInk && _tool != ToolKind.RegionCopy)
+        { _hidden = false; RestorePeek(); }
         _dragStartImg = img; _dragStartScreen = p;
         double tol = 7 / _view.Scale;
 
@@ -595,6 +599,11 @@ public sealed class FreezeWindow : Window
                 break;
             case ToolKind.Select:
                 _selected = ShapeRecognizer.HitTop(_scene.State.Objects, img, tol);
+                if (_selected?.IsMask == true && Keyboard.Modifiers != ModifierKeys.Shift)
+                {
+                    _selected = null;
+                    ShowToast("가리기 잠김 · Shift를 누르고 이동하면 이전 위치가 노출됩니다", 2.6);
+                }
                 _moveRecorded = false; _lastMoveImg = img;
                 break;
         }
@@ -694,6 +703,8 @@ public sealed class FreezeWindow : Window
             _panning = false; _overlay.ReleaseMouseCapture(); UpdateCursor(); e.Handled = true; return;
         }
         if (e.ChangedButton != MouseButton.Left || !_dragging) return;
+        // 마지막 Move가 병합되어도 버튼을 놓은 실제 지점까지 잇는다.
+        OnMouseMove(sender, e);
         EndDrag();
         e.Handled = true;
     }
@@ -738,8 +749,12 @@ public sealed class FreezeWindow : Window
         if (_tool == ToolKind.Crop)
         {
             var sel = _regionSel; _regionSel = null;
-            if (sel is { } c && c.W > minDrag && c.H > minDrag) { _scene.Apply(st => st.Crop = c); AfterChange(); ShowToast("자르기 적용 · 복사·저장에 반영됩니다", 1.6); }
-            else if (_scene.State.Crop != null) { _scene.Apply(st => st.Crop = null); AfterChange(); ShowToast("자르기 해제", 1.2); }
+            if (sel is { } c && c.W > minDrag && c.H > minDrag)
+            {
+                var clipped = _scene.State.Crop?.Intersect(c) ?? c;
+                if (!clipped.IsEmpty) { _scene.Apply(st => st.Crop = clipped); AfterChange(); ShowToast("자르기 적용", 1.6); }
+            }
+            else if (_scene.State.Crop != null) ReleaseProtection(cropOnly: true);
         }
         else if (_tool == ToolKind.RegionCopy)
         {
@@ -821,6 +836,7 @@ public sealed class FreezeWindow : Window
         _sceneView.InvalidateVisual();
         _overlay.InvalidateVisual();
         _host.OnSceneChanged(_scene);
+        if (_recallStrip != null) HideRecallStrip();
         UpdateSceneButtons();
         if (_tool == ToolKind.Number) UpdateCursor(); // 다음 번호 미리보기
         RefreshEraseTargets();
@@ -852,6 +868,7 @@ public sealed class FreezeWindow : Window
     private void EraseAt(Pt img)
     {
         var hits = Eraser.Targets(_scene.State.Objects, img, EraserRadiusImg, _eraseBackdrop);
+        hits.RemoveAll(o => o.IsMask);
         if (hits.Count == 0) return;
         if (!_eraseRecorded) { _scene.History.Record(_scene.State); _eraseRecorded = true; }
         foreach (var hit in hits) _scene.State.Objects.Remove(hit);
@@ -861,7 +878,7 @@ public sealed class FreezeWindow : Window
 
     private void DeleteSelected()
     {
-        if (_selected == null) return;
+        if (_selected == null || _selected.IsMask) return;
         var id = _selected.Id;
         _scene.Apply(s => s.Objects.RemoveAll(o => o.Id == id));
         _selected = null;
@@ -871,23 +888,34 @@ public sealed class FreezeWindow : Window
     private void Undo()
     {
         CommitText();
-        if (_scene.Undo()) { _selected = null; AfterChange(); } else ShowToast("더 취소할 판서가 없습니다", 1);
+        if (_scene.StepInk(false)) { _selected = null; AfterChange(); } else ShowToast("더 취소할 판서가 없습니다", 1);
     }
 
     private void Redo()
     {
         CommitText();
-        if (_scene.Redo()) { _selected = null; AfterChange(); }
+        if (_scene.StepInk(true)) { _selected = null; AfterChange(); }
+    }
+
+    private void ReleaseProtection(bool cropOnly = false)
+    {
+        if (!_scene.Protected) return;
+        var title = cropOnly ? "자르기 해제" : "가리기·모자이크·자르기 모두 해제";
+        if (MessageBox.Show(this, "원본이 다시 보이고 복사·저장에도 반영됩니다. 계속할까요?", title,
+            MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+        _scene.Apply(s => { s.Crop = null; if (!cropOnly) s.Objects.RemoveAll(o => o.IsMask); });
+        _selected = null;
+        AfterChange();
     }
 
     private void ClearAll()
     {
         CommitText();
         if (!_scene.HasAnnotations) return;
-        _scene.Apply(s => { s.Objects.Clear(); s.Crop = null; s.NumberAfterId = 0; s.NumberStart = S.Number.Start; });
+        _scene.ClearInk(S.Number.Start);
         _selected = null;
         AfterChange();
-        ShowToast("판서를 모두 지웠습니다 · 실행 취소로 되돌리기", 1.6);
+        ShowToast("설명만 지웠습니다 · 가리기와 자르기 유지", 1.6);
     }
 
     // ───────────────────────── 텍스트 ─────────────────────────
@@ -995,6 +1023,7 @@ public sealed class FreezeWindow : Window
         if (_textBox != null && _textBox.IsKeyboardFocusWithin) return; // 텍스트 입력 중에는 글자 키를 도구로 해석하지 않는다.
         var key = HotkeyGesture.RealKey(e);
         var mods = Keyboard.Modifiers;
+        if (e.IsRepeat && key is not (Key.Up or Key.Down or Key.OemOpenBrackets or Key.OemCloseBrackets)) { e.Handled = true; return; }
 
         if (key == Key.Space && mods == ModifierKeys.None)
         {
@@ -1023,7 +1052,7 @@ public sealed class FreezeWindow : Window
         string? action = HotkeyActions.DefaultAnnotation.Keys.FirstOrDefault(a => a != "exit" && Is(a, key, mods));
         if (action == null)
         {
-            if (_selected != null && mods == ModifierKeys.None && key is Key.Up or Key.Down)
+            if (_selected is { IsMask: false } && mods == ModifierKeys.None && key is Key.Up or Key.Down)
             {
                 double step = _selected is FocusLineAnnot fl ? fl.Height : 1;
                 _scene.Apply(_ => { });
@@ -1036,18 +1065,29 @@ public sealed class FreezeWindow : Window
             return;
         }
         e.Handled = true;
+        if (action == "peek") { _peekKey = key; RefreshInk(); return; }
         RunAction(action);
     }
 
     private void OnKeyUp(object sender, KeyEventArgs e)
     {
+        if (HotkeyGesture.RealKey(e) == _peekKey) { RestorePeek(); e.Handled = true; }
         if (HotkeyGesture.RealKey(e) == Key.Space && _spaceDown) { _spaceDown = false; UpdateCursor(); e.Handled = true; }
     }
 
     private void RunAction(string action)
     {
+        if (_closing || _dragging) return;
         switch (action)
         {
+            case "lesson": LessonMenu(); break;
+            case "hideInk": _hidden = !_hidden; RefreshInk(); break;
+            case "board": case "paper": ToggleBoard(action == "paper"); break;
+            case "baseline": SetBaseline(); break;
+            case "compareNow": CompareNow(); break;
+            case "collect": case "duplicate":
+                CommitText(); ShowToast(_host.Collect(_scene, action == "duplicate"), 1.8); break;
+            case "unprotect": ReleaseProtection(); break;
             case "copy": CopyScene(); break;
             case "save": SaveScene(original: false); break;
             case "undo": Undo(); break;
@@ -1114,15 +1154,17 @@ public sealed class FreezeWindow : Window
     private void CopyScene()
     {
         CommitText();
-        var bmp = Renderer.Flatten(_scene.Image, _scene.State);
+        var bmp = Renderer.Flatten(_scene.Image, _scene.DisplayState(_sceneView.HideInk));
         if (_host.CopyImage(bmp, out var err))
-            ShowToast(_scene.HasMasks ? "판서 포함 이미지를 복사했습니다(가리기 확정)" : "판서 포함 이미지를 복사했습니다", 1.4);
+            ShowToast(_sceneView.HideInk ? "설명 없이 복사했습니다 · 보호 유지" : _scene.HasMasks ? "판서 포함 이미지를 복사했습니다(가리기 확정)" : "판서 포함 이미지를 복사했습니다", 1.4);
         else ShowToast("복사 실패: " + err, 3);
     }
 
     private void CopyRegion(RectD r)
     {
-        var part = Renderer.Flatten(_scene.Image, _scene.State, region: r);
+        if (_scene.State.Crop is { } crop && crop.Intersect(r).IsEmpty)
+        { ShowToast("자른 범위 안에서 선택하세요", 1.6); return; }
+        var part = Renderer.Flatten(_scene.Image, _scene.DisplayState(_sceneView.HideInk), region: r);
         if (_host.CopyImage(part, out var err)) ShowToast($"선택 영역 {part.PixelWidth}×{part.PixelHeight} 을 복사했습니다", 1.4);
         else ShowToast("복사 실패: " + err, 3);
     }
@@ -1130,14 +1172,14 @@ public sealed class FreezeWindow : Window
     private void SaveScene(bool original)
     {
         CommitText();
-        if (original && _scene.HasMasks)
+        if (original && _scene.Protected)
         {
             var ok = MessageBox.Show(this, // [예/아니요] 창은 Esc 를 받지 않아 [확인/취소] 로 묻는다
-                "이 장면에는 가리기가 있습니다.\n원본 별도 저장은 가리기 전 화면을 그대로 저장합니다.\n공유 폴더가 아닌 곳에 보관하세요. 계속할까요?",
-                "원본 별도 저장", MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
+                "이 장면에는 가리기 또는 자르기가 있습니다.\n원본 별도 저장은 가리기 전 화면을 그대로 저장합니다.\n공유 폴더가 아닌 곳에 보관하세요. 계속할까요?",
+                "원본 별도 저장", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) == MessageBoxResult.OK;
             if (!ok) return;
         }
-        var bmp = original ? _scene.Image : Renderer.Flatten(_scene.Image, _scene.State);
+        var bmp = original ? _scene.Image : Renderer.Flatten(_scene.Image, _scene.DisplayState(_sceneView.HideInk));
         var path = _host.SaveImage(bmp, original, out var err);
         if (path != null) ShowToast((original ? "원본 저장: " : "저장: ") + System.IO.Path.GetFileName(path), 2);
         else ShowToast("저장하지 못했습니다(판서는 그대로 유지): " + err, 4);
@@ -1150,13 +1192,14 @@ public sealed class FreezeWindow : Window
         var list = _host.Recall.Scenes.ToList();
         // 아직 그리지 않은 화면이나 다시 편집 중인 지난 강의 장면도 ←/→ 로 돌아올 수 있어야 한다.
         if (!list.Contains(_opened)) list.Add(_opened);
-        if (!list.Contains(_scene)) list.Add(_scene);
+        if (_behind == null && !list.Contains(_scene)) list.Add(_scene);
         return list;
     }
 
     private void Navigate(int dir)
     {
         CommitText();
+        if (_behind != null) { RestoreBoard(); return; }
         var list = SceneList();
         int i = list.IndexOf(_scene);
         int j = i + dir;
@@ -1168,6 +1211,8 @@ public sealed class FreezeWindow : Window
     /// <summary>장면을 바꾼다. 장면 조회는 새 캡처를 만들지 않으며, 떠나는 장면의 판서는 그대로 보존된다.</summary>
     public void SwitchTo(Scene target)
     {
+        if (_behind != null) RestoreBoard();
+        _hidden = false; RestorePeek();
         if (target == _scene) return;
         try { _ = target.Image; }
         catch (Exception ex) { ShowToast(ex.Message, 3); return; }
@@ -1187,11 +1232,12 @@ public sealed class FreezeWindow : Window
 
     private void ToggleKeep()
     {
+        if (_behind != null) { ShowToast("칠판은 강의에 담거나 PNG로 저장하세요", 2); return; }
         _scene.Kept = !_scene.Kept;
         _scene.Dirty = true;
         _host.OnSceneChanged(_scene);
         UpdateSceneButtons();
-        ShowToast(_scene.Kept ? "이 장면을 보관합니다(최근 장면에 남김)" : "보관 해제", 1.2);
+        ShowToast(_scene.Kept ? $"보관 {_host.Recall.Scenes.Count(s => s.Kept)}장 · {_host.Recall.KeptBytes / 1048576.0:F1} MiB · 다시 누르면 해제" : "보관 해제", 1.2);
     }
 
     // ───────────────────────── 종료 ─────────────────────────
@@ -1216,10 +1262,12 @@ public sealed class FreezeWindow : Window
     }
 
     /// <summary>Alt+F4 처럼 Finish 를 거치지 않고 닫혀도 그리던 것과 입력하던 글자를 남긴다.</summary>
+    private bool _returnFocus;
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         base.OnClosing(e);
         if (e.Cancel) return;
+        _returnFocus = NativeMethods.GetForegroundWindow() == new WindowInteropHelper(this).Handle;
         _closing = true;
         FinishInput();
     }
@@ -1240,7 +1288,7 @@ public sealed class FreezeWindow : Window
         try { Finished?.Invoke(this); }
         catch (Exception ex) { Log.Error("정지 화면을 닫은 뒤 처리 실패", ex); }
         // 원래 앱으로 입력을 돌려준다.
-        if (_returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo)) NativeMethods.ForceForeground(_returnTo);
+        if (_returnFocus && _returnTo != IntPtr.Zero && NativeMethods.IsWindow(_returnTo) && NativeMethods.GetForegroundWindow() == IntPtr.Zero) NativeMethods.SetForegroundWindow(_returnTo);
     }
 
     // ───────────────────────── 영역·창 선택 결과 ─────────────────────────
@@ -1326,6 +1374,17 @@ public sealed class FreezeWindow : Window
     private readonly List<(Border Ring, string Hex)> _swatches = new();
     private readonly List<(ToggleButton Btn, double Factor)> _widthButtons = new();
 
+    internal Border PrepareToolbar(Size viewport)
+    {
+        if (_toolbar == null) BuildToolbar();
+        var toolbar = _toolbar!;
+        toolbar.MaxWidth = Math.Max(1, viewport.Width - 16);
+        toolbar.MaxHeight = Math.Max(1, viewport.Height - 16);
+        toolbar.Visibility = Visibility.Visible;
+        toolbar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        return toolbar;
+    }
+
     private void BuildToolbar()
     {
         double hit = S.Toolbar.HitTargetDip, icon = S.Toolbar.IconDip;
@@ -1365,44 +1424,46 @@ public sealed class FreezeWindow : Window
             return t;
         }
 
-        // 줄(세로 배치에서는 열)마다 구성을 고정한다. 자동 줄바꿈에 맡기면 색이 두 줄로 갈라지고 버튼이 흩어진다.
+        var controls = new Dictionary<string, UIElement>();
         StackPanel Group() => new() { Orientation = horizontal ? Orientation.Horizontal : Orientation.Vertical };
 
-        var gTools = Group();
-        gTools.Children.Add(Tool(ToolKind.Select, "select", "select"));
-        gTools.Children.Add(Tool(ToolKind.Pen, "pen", "pen"));
-        gTools.Children.Add(Tool(ToolKind.Highlighter, "highlighter", "highlighter"));
-        gTools.Children.Add(Tool(ToolKind.Line, "line", "line"));
-        gTools.Children.Add(Tool(ToolKind.Arrow, "arrow", "arrow"));
-        gTools.Children.Add(Tool(ToolKind.Rect, "rect", "rect"));
-        gTools.Children.Add(Tool(ToolKind.Ellipse, "ellipse", "ellipse"));
-        gTools.Children.Add(Tool(ToolKind.Number, "number", "number"));
-        gTools.Children.Add(Tool(ToolKind.Text, "text", "text"));
-        gTools.Children.Add(Tool(ToolKind.Eraser, "eraser", "eraser"));
+        controls["select"] = Tool(ToolKind.Select, "select", "select");
+        controls["pen"] = Tool(ToolKind.Pen, "pen", "pen");
+        controls["highlighter"] = Tool(ToolKind.Highlighter, "highlighter", "highlighter");
+        controls["line"] = Tool(ToolKind.Line, "line", "line");
+        controls["arrow"] = Tool(ToolKind.Arrow, "arrow", "arrow");
+        controls["rect"] = Tool(ToolKind.Rect, "rect", "rect");
+        controls["ellipse"] = Tool(ToolKind.Ellipse, "ellipse", "ellipse");
+        controls["number"] = Tool(ToolKind.Number, "number", "number");
+        controls["text"] = Tool(ToolKind.Text, "text", "text");
+        controls["eraser"] = Tool(ToolKind.Eraser, "eraser", "eraser");
 
-        var gMask = Group();
-        gMask.Children.Add(Tool(ToolKind.Redact, "redact", "redact"));
-        gMask.Children.Add(Tool(ToolKind.Mosaic, "mosaic", "mosaic"));
-        gMask.Children.Add(Tool(ToolKind.Spotlight, "spotlight", "spotlight"));
-        gMask.Children.Add(Tool(ToolKind.FocusLine, "focusline", "focusline"));
-        gMask.Children.Add(Tool(ToolKind.Crop, "crop", "crop"));
-        gMask.Children.Add(Tool(ToolKind.RegionCopy, "regionCopy", "regionCopy"));
+        controls["redact"] = Tool(ToolKind.Redact, "redact", "redact");
+        controls["mosaic"] = Tool(ToolKind.Mosaic, "mosaic", "mosaic");
+        controls["spotlight"] = Tool(ToolKind.Spotlight, "spotlight", "spotlight");
+        controls["focusline"] = Tool(ToolKind.FocusLine, "focusline", "focusline");
+        controls["crop"] = Tool(ToolKind.Crop, "crop", "crop");
+        controls["regionCopy"] = Tool(ToolKind.RegionCopy, "regionCopy", "regionCopy");
 
-        var gColor = Group();
-        var colors = S.Toolbar.Palette.Take(6).Concat(S.Toolbar.RecentColors.Where(c => !S.Toolbar.Palette.Contains(c, StringComparer.OrdinalIgnoreCase)).Take(2)).ToList();
-        for (int i = 0; i < colors.Count; i++)
+        var colors = S.Toolbar.Palette;
+        for (int i = 0; i < Math.Min(6, colors.Count); i++)
+            controls[$"color{i + 1}"] = Swatch(colors[i], hit, $"색상 {i + 1}", $"color{i + 1}");
+        var recent = Group();
+        foreach (var color in S.Toolbar.RecentColors.Where(c => !colors.Contains(c, StringComparer.OrdinalIgnoreCase)).Take(2))
+            recent.Children.Add(Swatch(color, hit, "최근 색상", null));
+        if (recent.Children.Count > 0)
         {
-            if (i == 6) gColor.Children.Add(Divider(horizontal, hit));
-            gColor.Children.Add(Swatch(colors[i], hit, i < 6 ? $"색상 {i + 1}" : "최근 색상", i < 6 ? $"color{i + 1}" : null));
+            foreach (UIElement swatch in recent.Children)
+                System.Windows.Automation.AutomationProperties.SetName(swatch, "최근 색상");
+            controls["recent"] = recent;
         }
-        gColor.Children.Add(Act("plus", "다른 색 고르기", null, () =>
+        controls["picker"] = Act("plus", "다른 색 고르기", null, () =>
         {
             var picked = HackNyang.SCC.UI.ColorPicker.Pick(this, _color, S.Toolbar.Palette);
             if (picked != null) { SetColor(picked); ShowToast("색상 " + picked, 1); }
-        }));
+        });
 
-        var gStyle = Group();
-        foreach (var (f, label) in new[] { (0.66, "가늘게"), (1.0, "보통"), (1.8, "굵게") })
+        foreach (var (id, f, label) in new[] { ("thin", 0.66, "가늘게"), ("normal", 1.0, "보통"), ("thick", 1.8, "굵게") })
         {
             var t = new ToggleButton { Width = hit, Height = hit, Style = (Style)FindResource("Tb.Toggle"), IsChecked = Math.Abs(_widthFactor - f) < 0.01 };
             t.Content = new Border { Width = 18, Height = Math.Max(2, 3.5 * f), CornerRadius = new CornerRadius(2), Background = (Brush)FindResource("Tb.Icon") };
@@ -1414,7 +1475,7 @@ public sealed class FreezeWindow : Window
                 else { _widthFactor = factor; SizeChangedByUser(); }
             };
             _widthButtons.Add((t, f));
-            gStyle.Children.Add(t);
+            controls[id] = t;
         }
         _btnOutline = Flag("outline", "대비 외곽선(어두운·밝은 화면 모두에서 보이게)", S.Arrow.Outline, v =>
         {
@@ -1427,64 +1488,66 @@ public sealed class FreezeWindow : Window
             S.Pen.ShapeAssist = v; _host.Store.Save();
             ShowToast(v ? "도형 보정 켬 · 잘못 보정되면 실행 취소" : "도형 보정 끔", 1.4);
         });
-        gStyle.Children.Add(_btnOutline);
-        gStyle.Children.Add(_btnAssist);
+        controls["outline"] = _btnOutline;
+        controls["assist"] = _btnAssist;
 
-        // 가리기·시선 유도 줄 끝에 편집 동작
-        gMask.Children.Add(Divider(horizontal, hit));
-        gMask.Children.Add(_btnUndo = Act("undo", "실행 취소", "undo", Undo));
-        gMask.Children.Add(_btnRedo = Act("redo", "다시 실행", "redo", Redo));
-        gMask.Children.Add(Act("numberReset", "번호 초기화", "numberReset", ResetNumbers));
-        gMask.Children.Add(Act("clear", "판서 전체 지우기", "clearAll", ClearAll));
+        controls["undo"] = _btnUndo = Act("undo", "실행 취소", "undo", Undo);
+        controls["redo"] = _btnRedo = Act("redo", "다시 실행", "redo", Redo);
+        controls["numberReset"] = Act("numberReset", "번호 초기화", "numberReset", ResetNumbers);
+        controls["clearAll"] = Act("clear", "설명만 지우기 · 보호 유지", "clearAll", ClearAll);
+        foreach (var item in S.Toolbar.Items.Where(t => !t.Hidden && HotkeyActions.Lesson.Contains(t.Id)))
+            controls[item.Id] = LabeledAct("plus", item.Label, item.Label, item.Id, () => RunAction(item.Id));
 
-        // 두께·보정 줄 끝에 장면 이동
-        gStyle.Children.Add(Divider(horizontal, hit));
-        gStyle.Children.Add(_btnPrev = Act("prev", "이전 장면", "previous", () => Navigate(-1)));
-        gStyle.Children.Add(Act("recall", "최근 장면 목록 · 비교", "recallStrip", () => { if (_recallStrip != null) HideRecallStrip(); else ShowRecallStrip(); }));
-        gStyle.Children.Add(_btnNext = Act("next", "다음 장면", "next", () => Navigate(+1)));
+        controls["previous"] = _btnPrev = Act("prev", "이전 장면", "previous", () => Navigate(-1));
+        controls["recallStrip"] = Act("recall", "최근 장면 목록 · 비교", "recallStrip", () => { if (_recallStrip != null) HideRecallStrip(); else ShowRecallStrip(); });
+        controls["next"] = _btnNext = Act("next", "다음 장면", "next", () => Navigate(+1));
         _btnKeep = Flag("bookmark", "이 장면 보관", _scene.Kept, _ => ToggleKeep());
         _btnKeep.ToolTip = Tip("이 장면 보관(최근 장면에서 지워지지 않음)", "keep");
-        gStyle.Children.Add(_btnKeep);
-        gStyle.Children.Add(Act("zoomReset", "원래 배율", "zoomReset", () => { ResetView(); ShowZoom(); }));
+        controls["keep"] = _btnKeep;
+        controls["zoomReset"] = Act("zoomReset", "원래 배율", "zoomReset", () => { ResetView(); ShowZoom(); });
 
-        // 마지막 줄: 결과 내보내기와 창 동작
-        var gScene = Group();
         if (horizontal)
         {
-            gScene.Children.Add(LabeledAct("copy", "복사", "판서 포함 복사", "copy", CopyScene));
-            gScene.Children.Add(LabeledAct("save", "저장", "PNG 빠른 저장", "save", () => SaveScene(false)));
+            controls["copy"] = LabeledAct("copy", "복사", "판서 포함 복사", "copy", CopyScene);
+            controls["save"] = LabeledAct("save", "저장", "PNG 빠른 저장", "save", () => SaveScene(false));
         }
         else
         {
-            gScene.Children.Add(Act("copy", "판서 포함 복사", "copy", CopyScene));
-            gScene.Children.Add(Act("save", "PNG 빠른 저장", "save", () => SaveScene(false)));
+            controls["copy"] = Act("copy", "판서 포함 복사", "copy", CopyScene);
+            controls["save"] = Act("save", "PNG 빠른 저장", "save", () => SaveScene(false));
         }
-        gScene.Children.Add(Act("camera", "원본(판서 없음) 별도 저장", null, () => SaveScene(true)));
-        gScene.Children.Add(Act("settings", "설정", null, () => { Finish(); _host.OpenSettings(); }));
+        controls["original"] = Act("camera", "원본(판서 없음) 별도 저장", null, () => SaveScene(true));
+        controls["settings"] = Act("settings", "설정", null, () => { Finish(); _host.OpenSettings(); });
         _btnPin = Flag("keep", "도구 모음 고정(선택해도 숨기지 않음)", S.Toolbar.Pinned, v => { S.Toolbar.Pinned = v; _host.Store.Save(); ShowToast(v ? "도구 모음 고정" : "도구를 고르면 도구 모음을 숨깁니다", 1.2); });
-        var close = Act("close", "판서 종료 · 원래 화면으로", "exit", Finish);
-        var tail = new StackPanel { Orientation = gScene.Orientation };
-        tail.Children.Add(_btnPin);
-        tail.Children.Add(close);
-        var footer = new DockPanel { LastChildFill = false };
-        DockPanel.SetDock(tail, horizontal ? Dock.Right : Dock.Bottom);
-        DockPanel.SetDock(gScene, horizontal ? Dock.Left : Dock.Top);
-        footer.Children.Add(gScene);
-        footer.Children.Add(tail);
+        controls["pin"] = _btnPin;
+        controls["exit"] = Act("close", "판서 종료 · 원래 화면으로", "exit", Finish);
 
         var stack = new StackPanel { Orientation = horizontal ? Orientation.Vertical : Orientation.Horizontal };
-        foreach (var g in new FrameworkElement[] { gTools, gMask, gColor, gStyle, footer })
+        foreach (var row in ToolbarLayout.VisibleRows(S.Toolbar.Items))
         {
+            var group = Group();
+            foreach (var id in row)
+            {
+                if (!controls.TryGetValue(id, out var control)) continue;
+                if (group.Children.Count > 0 && id is "undo" or "previous" or "recent" or "pin")
+                    group.Children.Add(Divider(horizontal, hit));
+                System.Windows.Automation.AutomationProperties.SetName(control, new ToolbarItem(id).Label);
+                group.Children.Add(control);
+            }
+            if (group.Children.Count == 0) continue;
             if (stack.Children.Count > 0) stack.Children.Add(new Border
             {
                 Background = (Brush)FindResource("Tb.Divider"),
-                Height = horizontal ? 1 : double.NaN, Width = horizontal ? double.NaN : 1,
-                Margin = horizontal ? new Thickness(4, 4, 4, 4) : new Thickness(4, 4, 4, 4),
+                Height = horizontal ? 1 : double.NaN, Width = horizontal ? double.NaN : 1, Margin = new Thickness(4)
             });
-            stack.Children.Add(g);
+            stack.Children.Add(group);
         }
-
-        _toolbar = ToolbarShell(stack);
+        if (stack.Children.Count == 0) stack.Children.Add(controls["settings"]);
+        _toolbar = ToolbarShell(new ScrollViewer
+        {
+            Content = stack, Focusable = false, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        });
         _toolbar.Opacity = 1;
         _toolbar.Visibility = Visibility.Collapsed;
         // 빈 곳 드래그로 이동
@@ -1567,10 +1630,7 @@ public sealed class FreezeWindow : Window
     private void ShowToolbar(Point? at)
     {
         if (_mode != FreezeMode.Annotate) return;
-        if (_toolbar == null) BuildToolbar();
-        var tb = _toolbar!;
-        tb.Visibility = Visibility.Visible;
-        tb.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var tb = PrepareToolbar(new Size(ActualWidth, ActualHeight));
         var size = tb.DesiredSize;
         Point p = at ?? new Point((ActualWidth - size.Width) / 2, 16);
         if (at != null) p = new Point(p.X + 14, p.Y + 14);
@@ -1601,12 +1661,12 @@ public sealed class FreezeWindow : Window
             var scene = s;
             double tw = 168, th = Math.Max(40, tw * s.PixelHeight / (double)s.PixelWidth);
             th = Math.Min(th, 110);
-            var img = new Image { Source = s.Pixels.Thumbnail(), Width = tw, Height = th, Stretch = Stretch.UniformToFill };
+            var img = new Image { Source = s.Protected ? UI.SessionWindow.MakeThumbnail(s, (int)tw) : s.Pixels.Thumbnail(), Width = tw, Height = th, Stretch = Stretch.Uniform };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
             var thumbHost = new Grid { Width = tw, Height = th, ClipToBounds = true };
             thumbHost.Children.Add(img);
-            if (s.HasAnnotations)
-                thumbHost.Children.Add(new Image { Source = Thumb(s, tw, th), Width = tw, Height = th, Stretch = Stretch.UniformToFill });
+            if (!s.Protected && s.HasAnnotations)
+                thumbHost.Children.Add(new Image { Source = Thumb(s, tw, th), Width = tw, Height = th, Stretch = Stretch.Uniform });
             var check = new CheckBox
             {
                 IsChecked = _compareSel.Contains(s), Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Right,
@@ -1677,7 +1737,7 @@ public sealed class FreezeWindow : Window
     {
         // 판서 레이어만 작게 그린다(원본은 공유 비트맵을 그대로 축소 표시).
         var dv = new DrawingVisual();
-        double sc = Math.Min(1, Math.Max(w / s.PixelWidth, h / s.PixelHeight)); // 좁고 긴 그림을 늘리면 몇 GB 가 된다
+        double sc = Math.Min(1, Math.Min(w / s.PixelWidth, h / s.PixelHeight)); // 좁고 긴 그림을 늘리면 몇 GB 가 된다
         using (var dc = dv.RenderOpen())
         {
             dc.PushTransform(new ScaleTransform(sc, sc));
@@ -1709,9 +1769,7 @@ public sealed class FreezeWindow : Window
             ShowToast("고른 장면이 기록에서 정리되었습니다. 비교할 장면을 다시 고르세요", 2);
             return;
         }
-        _closing = true;
-        Close();
-        _host.OpenCompare(pair[0], pair[1], _monitor, _returnTo);
+        ComparePair(pair[0], pair[1]);
     }
 
     // ───────────────────────── 알림 ─────────────────────────
