@@ -1,3 +1,44 @@
+# HackNyang SCC · Snap · 스냅
+
+**강의 화면을 멈추고 판서한 뒤 학생에게 필요한 장면만 나눠 줍니다.**
+
+[다운로드 v0.3.0](https://github.com/hacknyang-back/SCC/releases/tag/v0.3.0)　·　Windows 10 / 11 x64　·　[English](README.en.md)
+
+**빠른 시작**　ZIP과 실행 파일 해시를 확인하고 새 폴더에서 HackNyang.SCC.exe를 여세요. 설치와 관리자 권한은 필요 없습니다.
+
+Ctrl+Shift+F2로 멈추고 그린 뒤 Ctrl+C로 복사하고 Esc로 돌아오세요. 배포 전 학생용 미리보기에서 가린 부분을 확인하세요.
+
+<p align="center"><img src="docs/images/student-review-0.3.0.png" width="620" alt="HackNyang SCC · Snap · 스냅 — 강의 화면을 멈추고 판서한 뒤 학생에게 필요한 장면만 나눠 줍니다."></p>
+
+<details>
+<summary><strong>설치 파일과 SHA-256</strong></summary>
+
+#### [v0.3.0](https://github.com/hacknyang-back/SCC/releases/tag/v0.3.0) · 2027-01-02 UTC
+
+- [HackNyang.SCC-0.3.0-win-x64.zip](https://github.com/hacknyang-back/SCC/releases/download/v0.3.0/HackNyang.SCC-0.3.0-win-x64.zip)  
+  SHA-256 `68a7ea292219fc7a8b59fc98c309e1f412f1466e0e249c71e51b8623edb32240`
+
+[SHA256SUMS.txt](https://github.com/hacknyang-back/SCC/releases/download/v0.3.0/SHA256SUMS.txt)
+
+HackNyang.SCC.exe · SHA-256 `29f291877f4b2c9a6de13a7ef1d56ac0b9ef31653c0302f270c945a2c23c0ed5`
+
+실행 전 받은 파일의 SHA-256을 위 값과 대조하세요.
+
+</details>
+
+<details>
+<summary><strong>검증 결과와 한계 · 개발 기록</strong></summary>
+
+발행 전 Windows 회귀 223건과 별도 GUI 입력 시험 53건을 통과했습니다. 교실의 실제 4K 화면과 혼합 배율·프로젝터는 별도 확인이 필요합니다.
+
+[설치·사용](https://github.com/hacknyang-back/SCC/blob/e79f751bf8292b27689bdba1669ee1b259f51e4b/README.md) · [검증](https://github.com/hacknyang-back/SCC/blob/e79f751bf8292b27689bdba1669ee1b259f51e4b/docs/bench/0.3.0/release.md) · [개발 기록](https://github.com/hacknyang-back/SCC/blob/e79f751bf8292b27689bdba1669ee1b259f51e4b/CHANGELOG.md) · [계획·남은 검증](https://github.com/hacknyang-back/SCC/blob/e79f751bf8292b27689bdba1669ee1b259f51e4b/NEXT.md)
+
+</details>
+
+---
+
+> **상세 사용법과 개발 기록**
+
 ![HackNyang SCC](docs/images/hero.png)
 
 # HackNyang SCC — Screen Capture Center
